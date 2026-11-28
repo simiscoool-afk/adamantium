@@ -369,18 +369,33 @@ __global__ void __launch_bounds__(128) f32_rows_dot_kernel(const float* __restri
 // bf16_gdn_gating_proj_gemm_mma fuses the same gating into the a/b projection's epilogue over a split K.
 constexpr int GP_AHEAD = 1;   // K / GP_S must be a multiple of 32 GP_AHEAD
 constexpr int GP_HV = 48, GP_S = 8, GP_TT = 64, GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
+// SPIKE (Adamant/Ampere-Ada port): thread-block clusters are sm_90+. GP_S stays the cluster width where they exist;
+// below sm_90 the K split has no purpose, because the split existed to feed the exchange - one block takes the whole K
+// and its shared array already holds the finished sums. The tail is shared by both, so this is one kernel, not two,
+// and no allocation appears in a path a graph may be capturing.
+#if defined(BASALT_HAS_CLUSTERS)
+constexpr int GP_SLICES = GP_S;
+#else
+constexpr int GP_SLICES = 1;
+#endif
 // In: FP32 x (two BF16 terms) or BF16 x (exact: one term)
 template <class In>
-__global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
+#if defined(BASALT_HAS_CLUSTERS)
+__global__ void __cluster_dims__(1, 1, GP_SLICES) __launch_bounds__(128)
+#else
+__global__ void __launch_bounds__(128)
+#endif
     gdn_gating_proj_kernel(const In* __restrict__ x, const uint16_t* __restrict__ w, const float* __restrict__ dt,
                            const float* __restrict__ ssm_a, float* __restrict__ gate, float* __restrict__ beta, int64_t T,
                            int64_t K) {
+#if defined(BASALT_HAS_CLUSTERS)
     namespace cg = cooperative_groups;
+#endif
     __shared__ __align__(16) float part[GP_TT * GP_LD];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, c = lane & 3;
     const int rank = blockIdx.z;
     const int64_t tile0 = (int64_t) blockIdx.x * GP_TT, t0 = tile0 + warp * 16;
-    const int64_t kslice = K / GP_S, kbeg = rank * kslice;
+    const int64_t kslice = K / GP_SLICES, kbeg = rank * kslice;
     const int64_t ta = min(t0 + g, T - 1), tb = min(t0 + g + 8, T - 1);
     // thread c reads 8 consecutive k per 32 (an mma step takes them as the pairs 0,1 and 2,3: the k order inside a step is
     // free), so the four lanes of a row read 128 contiguous bytes of x and 64 of w, one wide load each
@@ -458,23 +473,32 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
         *reinterpret_cast<float2*>(part + (warp * 16 + g) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][0], acc[j][1]);
         *reinterpret_cast<float2*>(part + (warp * 16 + g + 8) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][2], acc[j][3]);
     }
+#if defined(BASALT_HAS_CLUSTERS)
     cg::cluster_group cluster = cg::this_cluster();
     cluster.sync();
-    const float* remote[GP_S];
+#endif
+    const float* remote[GP_SLICES];
+#if defined(BASALT_HAS_CLUSTERS)
 #pragma unroll
-    for (int q = 0; q < GP_S; ++q) remote[q] = cluster.map_shared_rank(part, q);
-    for (int idx = tid; idx < (GP_TT / GP_S) * GP_HV; idx += 128) {
-        const int tl = rank * (GP_TT / GP_S) + idx / GP_HV, h = idx % GP_HV;
+    for (int q = 0; q < GP_SLICES; ++q) remote[q] = cluster.map_shared_rank(part, q);
+#else
+    __syncthreads();   // every warp's slice of the tile is in this block's own shared array
+    remote[0] = part;
+#endif
+    for (int idx = tid; idx < (GP_TT / GP_SLICES) * GP_HV; idx += 128) {
+        const int tl = rank * (GP_TT / GP_SLICES) + idx / GP_HV, h = idx % GP_HV;
         float a = 0.f, b = 0.f;
 #pragma unroll
-        for (int q = 0; q < GP_S; ++q) { a += remote[q][tl * GP_LD + h]; b += remote[q][tl * GP_LD + GP_HV + h]; }
+        for (int q = 0; q < GP_SLICES; ++q) { a += remote[q][tl * GP_LD + h]; b += remote[q][tl * GP_LD + GP_HV + h]; }
         const int64_t t = tile0 + tl;
         if (t >= T) continue;
         const float v = a + dt[h];
         gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
         beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
     }
+#if defined(BASALT_HAS_CLUSTERS)
     cluster.sync();   // no block leaves while another still reads its partial sums
+#endif
 }
 
 // Block (row t, head j): j < n_head a query head, else a key/value head; one thread per head dim.
@@ -858,22 +882,22 @@ void f32_rows_dot(const float* x, const float* w, float* y, int64_t T, int64_t N
 void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                      int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
-    if (HV != GP_HV || K % (32 * GP_AHEAD * GP_S) != 0) {
+    if (HV != GP_HV || K % (32 * GP_AHEAD * GP_SLICES) != 0) {
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
-    gdn_gating_proj_kernel<float><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S), 128, 0, (cudaStream_t) stream>>>(
+    gdn_gating_proj_kernel<float><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_SLICES), 128, 0, (cudaStream_t) stream>>>(
         x, w_ab, dt, ssm_a, gate, beta, T, K);
     check("gdn_gating_proj");
 }
 void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                      int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
-    if (HV != GP_HV || K % (32 * GP_AHEAD * GP_S) != 0) {
+    if (HV != GP_HV || K % (32 * GP_AHEAD * GP_SLICES) != 0) {
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
         std::exit(1);
     }
-    gdn_gating_proj_kernel<__nv_bfloat16><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S), 128, 0, (cudaStream_t) stream>>>(
+    gdn_gating_proj_kernel<__nv_bfloat16><<<dim3((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_SLICES), 128, 0, (cudaStream_t) stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(x), w_ab, dt, ssm_a, gate, beta, T, K);
     check("gdn_gating_proj");
 }
