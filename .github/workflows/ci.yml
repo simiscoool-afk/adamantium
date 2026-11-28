@@ -52,7 +52,7 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements-test.txt pytest
       - name: Server tests
-        run: python -m pytest serve/tests -q
+        run: python -m pytest serve/tests -q -n auto
       - name: Tool tests
         run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_serve_launcher.py tools/test_tokenizer.py -q
       - name: Converter tests

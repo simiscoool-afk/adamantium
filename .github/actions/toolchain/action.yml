@@ -43,4 +43,4 @@ runs:
       with:
         key: ${{ inputs.cache-key }}-${{ hashFiles('CMakeLists.txt') }}
         restore-keys: ${{ inputs.cache-key }}-
-        max-size: 1G
+        max-size: 2G
