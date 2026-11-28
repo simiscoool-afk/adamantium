@@ -15,7 +15,7 @@
 
 `-DWERROR=ON` 会把项目警告变成错误（CI 在 Linux 上开启）。
 
-`bin/` 的布局与生成器无关：所有随项目发布的二进制都由顶层 `CMakeLists.txt` 里的 `basalt_bin_dir()` 放置，因此
+`bin/` 的布局与生成器无关：所有随项目发布的二进制都由顶层 `CMakeLists.txt` 里的 `basalt_ship_to_bin()` 放置，因此
 多重配置生成器（Visual Studio、Xcode、Ninja Multi-Config）也会写入 `bin/basalt`，而不是 `bin/Debug/basalt` —— 这很
 重要，因为 `data/` 必须与 `bin/` 并列，而 `basalt serve` 会在自己的可执行文件所在目录往上找一层来定位 Python 包。
 没有指定配置的构建会取 Release。这两点都由 `tools/check_bin_layout.py` 强制执行，并且已在 CI 中运行。

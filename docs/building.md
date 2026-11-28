@@ -17,7 +17,7 @@ The build fetches nothing. The ggml and llama.cpp parts Basalt uses (quantizatio
 
 `-DWERROR=ON` makes project warnings errors (CI sets it on Linux).
 
-The `bin/` layout does not depend on the generator: every shipped binary is placed by `basalt_bin_dir()` in the
+The `bin/` layout does not depend on the generator: every shipped binary is placed by `basalt_ship_to_bin()` in the
 top-level `CMakeLists.txt`, so a multi-config generator (Visual Studio, Xcode, Ninja Multi-Config) still writes
 `bin/basalt` rather than `bin/Debug/basalt` — which matters because `data/` must sit beside `bin/` and `basalt serve`
 looks for the Python package one directory above its own binary. A build that names no configuration takes Release.

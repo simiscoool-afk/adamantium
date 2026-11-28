@@ -23,18 +23,14 @@ if(CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   unset(_basalt_cfgs)
 endif()
 
-# Put an executable in `dir` whatever the generator. A multi-config generator appends the configuration name to
-# RUNTIME_OUTPUT_DIRECTORY unless the per-configuration property is set as well, so `bin/basalt` became
-# `bin/Debug/basalt.exe` under Visual Studio: `data/` was no longer beside `bin/`, and `basalt serve` looks for the
-# server package one directory above its own binary, so it found `bin/` and Python answered
-# `No module named 'serve'` (upstream issue #11). Every binary the project installs goes through this.
-function(basalt_bin_dir target dir)
-  set_target_properties(${target} PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${dir}
-    RUNTIME_OUTPUT_DIRECTORY_DEBUG ${dir}
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${dir}
-    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${dir}
-    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL ${dir})
+# Ship an executable into <source>/bin for EVERY generator. A plain RUNTIME_OUTPUT_DIRECTORY gets a
+# per-configuration subdirectory (bin/Debug, bin/Release) from the multi-config ones - Visual Studio, Xcode, Ninja
+# Multi-Config - and three things follow: `data/` is no longer beside `bin/`, and `basalt serve`, which looks for the
+# server package one directory above its own binary, finds `bin/` and Python answers `No module named 'serve'`
+# (upstream issue #11). Wrapping the path in a generator expression stops the suffix, whatever the configuration is
+# called; this is the same helper Basalt 0.6.0 grew, kept name-identical so a future port does not conflict.
+function(basalt_ship_to_bin target dir)
+  set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${dir}>")
 endfunction()
 
 option(BUILD_TESTING "Build the tests and parity programs" OFF)
@@ -487,7 +483,7 @@ add_executable(basalt src/program/generate.cpp
                        src/program/cli/serve.cpp
                        src/program/cli/startup.cpp
                        src/program/cli/gpu.cpp)
-basalt_bin_dir(basalt ${CMAKE_SOURCE_DIR}/bin)
+basalt_ship_to_bin(basalt ${CMAKE_SOURCE_DIR}/bin)
 target_include_directories(basalt PRIVATE ${_gpu_include_directories})
 target_link_libraries(basalt PRIVATE models serve_shared engine_session ${_gpu_runtime_target})
 basalt_embed_manifest(basalt)
@@ -533,7 +529,7 @@ basalt_embed_manifest(tokenizer_bench)
 basalt_cpu_test(NAME tokenizer_test COMMAND tokenizer_test)
 set_tests_properties(tokenizer_test PROPERTIES TIMEOUT 60)
 add_executable(basalt-bench src/program/bench_main.cpp)
-basalt_bin_dir(basalt-bench ${CMAKE_SOURCE_DIR}/bin)
+basalt_ship_to_bin(basalt-bench ${CMAKE_SOURCE_DIR}/bin)
 # the image encoder sidecar, bin/basalt-vision (its own project, built with this one)
 add_subdirectory(tools/vision)
 target_link_libraries(model_qwen4exp PUBLIC vision_cuda)
@@ -584,7 +580,7 @@ target_compile_definitions(basalt-bench PRIVATE
 
 # basalt-probe: starts the engine, measures its rates and cold decode speed, prints a report
 add_executable(basalt-probe src/program/probe_main.cpp)
-basalt_bin_dir(basalt-probe ${CMAKE_SOURCE_DIR}/bin)
+basalt_ship_to_bin(basalt-probe ${CMAKE_SOURCE_DIR}/bin)
 add_dependencies(basalt-probe basalt)
 target_link_libraries(basalt-probe PRIVATE engine_session platform warnings ${CMAKE_DL_LIBS})
 basalt_embed_manifest(basalt-probe)
