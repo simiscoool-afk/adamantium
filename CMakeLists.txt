@@ -51,6 +51,12 @@ if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
   message(FATAL_ERROR "CUDA ${CMAKE_CUDA_COMPILER_VERSION}: basalt needs CUDA 13.0 or newer")
 endif()
 message(STATUS "basalt: CUDA arch ${CMAKE_CUDA_ARCHITECTURES}")
+# SPIKE (Adamant/Ampere-Ada port): thread-block clusters are sm_90+. Nothing in the tree tells a .cu file's HOST pass
+# what architecture its DEVICE pass was built for - __CUDA_ARCH__ is undefined on the host side - so a guard written
+# against __CUDA_ARCH__ silently disagrees between the two passes. This is the fact those guards need.
+if(BASALT_CUDA_CC VERSION_GREATER_EQUAL 90)
+  add_compile_definitions(BASALT_HAS_CLUSTERS=1)
+endif()
 set(_gpu_runtime_target CUDA::cudart)
 set(_gpu_blas_target CUDA::cublas)
 set(_gpu_include_directories ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})

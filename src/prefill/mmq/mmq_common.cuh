@@ -25,8 +25,12 @@
 #define GGML_COMMON_IMPL_CUDA
 #include "basalt/ggml/ggml_common.h"
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
-#error "the MMQ kernels are built for compute capability 8.9 (an Ada peer) and 12.0 only"
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 860
+// SPIKE (Adamant/Ampere port): the exclusion of 8.6 was the only thing standing between the MMQ kernels and this
+// architecture at the *compile* step. Whether they actually generate for sm_86 is the measurement this branch is
+// after — the kernels are standard mma.sync/int8 tensor-core code in the peer-Ada configuration, and both Ampere cards
+// here have int8 and fp16 tensor cores (8.9 adds only the FP8 mma shapes).
+#error "the MMQ kernels are built for compute capability 8.6 (spike), 8.9 (an Ada peer) and 12.0 only"
 #endif
 
 #define WARP_SIZE 32
