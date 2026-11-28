@@ -1,0 +1,16 @@
+name: zz-ci-min
+on:
+  pull_request:
+    paths-ignore: ["docs/community/**", "site/**"]
+permissions:
+  contents: read
+concurrency:
+  group: min-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CUDA_VERSION: "13.0.2"
+jobs:
+  echo:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo min-ok
