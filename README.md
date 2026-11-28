@@ -38,7 +38,7 @@ git clone <adamant remote> && cd adamant
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j                  # bin/basalt, bin/basalt-bench, bin/basalt-probe, bin/basalt-vision
 pip install -r requirements.txt
-hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-GSQ-RCO-IQ3_S.basalt --local-dir models
+hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-UD-IQ4_XS.basalt --local-dir models
 ```
 
 The build targets sm_89 by default and also builds for sm_86; `-DCMAKE_CUDA_ARCHITECTURES`
@@ -56,7 +56,7 @@ top-level `engine` block ([models and the router](docs/configuration/models.md))
 ```json
 {
   "version": 2,
-  "models": [{ "model": "models/Qwen3.8-FN-GSQ-RCO-IQ3_S.basalt", "gpu": "0,1", "kv": "int8" }],
+  "models": [{ "model": "models/Qwen3.8-FN-UD-IQ4_XS.basalt", "gpu": "0,1", "kv": "int8" }],
   "engine": { "expert-cache": "auto", "prefill": "auto", "resident-experts": true },
   "server": { "port": 8080 }
 }
@@ -99,9 +99,10 @@ All models compared: [models](docs/models/index.md).
 
 On Ada the NVFP4 packs run through the integer MMQ path rather than native FP4
 tensor instructions, so their numerics differ from a Blackwell run; the IQ3_S,
-Q4_K and Q5_K formats use the same kernels. `Qwen3.8-FN-GSQ-RCO-IQ3_S` is the
-quant the measurements above used, and the recommended starting point on a
-24 GB card. A pack can be built locally from a GGUF, drafter included
+Q4_K and Q5_K formats use the same kernels. `Qwen3.8-FN-UD-IQ4_XS` — the
+prebuilt pack in the quick start — is the recommended starting point on a 24 GB
+card; the precision numbers above were measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S`
+quant, which is built locally from a GGUF, drafter included
 ([model file](docs/model-file.md), [precision on Ada](docs/precision/ada.md)).
 
 ## Documentation
