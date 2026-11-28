@@ -1,10 +1,14 @@
 // tests/model/adapter_builtin_test.cpp - the program's own registration: the real adapter, once, and its load contract.
 // Linking the models needs the CUDA runtime, so this runs where that is installed; no GPU work.
 #include "basalt/model/adapter.hpp"
+#include "basalt/model/flags.hpp"
 #include "basalt/models/builtin.hpp"
+#include "basalt/program/options.hpp"
 
 #include <cstdio>
 #include <memory>
+#include <string>
+#include <vector>
 
 int main() {
     using namespace basalt;

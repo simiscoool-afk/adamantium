@@ -6,6 +6,7 @@
 
 | 版本 | 日期 | 概要 |
 | --- | --- | --- |
+| [0.3.3](0.3.3.md) | 2026-11-12 | Answer now（`/v1/answer_now`）与 `/props` 能力列表，三个 API 上的 logprobs，消息中的文档与视频，会话亲和 slot，单卡上更快的 Flash-Next 长 prompt。`--no-answer-room` → `--answer-room 0`；新增 `pypdf`。 |
 | [0.3.2](0.3.2.md) | 2026-11-08 | 更快的干净构建，`tools/package_release.py` 打包 Linux 与 Windows x64 归档，安装目录能在 `bin/` 旁边找到自己的文件，RAM 层给文件缓存保留下限，Q6_K 短行与 AVX-512 精确行 kernel。 |
 | [0.3.1](0.3.1.md) | 2026-11-08 | SSD 上的专家在日志、控制台和统计页面都会说明；每个并行槽位都会 drafting；对等卡共用一条提示词路径；更快的 decode kernel；新增 pack；所有模型共用一份 RAM 保留量与守卫（`--ram-reserve-mib`）；默认上下文 8,192。 |
 | [0.3.0](0.3.0.md) | 2026-11-05 | 模型 adapter 注册表、在配置条目之间切换的路由，以及配置文件 v2 形状。 |
