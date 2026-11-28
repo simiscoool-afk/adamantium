@@ -552,9 +552,14 @@ static void by_width(int n_embd, int max_t, L launch) {
         else launch(K<16, 10>::f);
     }
 }
-#if !DM_REC_NO_CLUSTERS   // SPIKE: rec_kernel/rec_seg_kernel exist only where clusters do
+// SPIKE: only the two cluster kernels' selectors are excluded below sm_900. The first cut of this guard closed after
+// SegK and took SplitK with it - SplitK is the cluster-free selector that dec_gdn_rec_split needs on exactly these
+// architectures - which is what "identifier SplitK is undefined" on 86 and 89 was telling us.
+#if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
+#endif
 template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
+#if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
 #endif
 template<int MAXT, int NJ> struct SplitSegK { static constexpr auto f = rec_split_seg_kernel<MAXT, NJ>; };
