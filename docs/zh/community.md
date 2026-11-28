@@ -2,7 +2,11 @@
 
 [English](../community.md)
 
-由用户提交的 benchmark 运行，全部用同一预设采集以便各行可比，存放在 `docs/community/benchmarks.json`。该文件里现有的行是 Basalt 的 Blackwell 运行，随 fork 一并继承；Adamant 还没有自己的公开发布页面。
+由用户提交的 benchmark 运行，全部用同一预设采集以便各行可比，存放在 `docs/community/benchmarks.json`。其中大部分是随 fork
+一并继承的 Basalt Blackwell 运行。其中的两行 Ampere —— 同一台 Windows 机器上的 12 GiB RTX 3080 Ti 与 16 GiB RTX A4000，
+由 @Codemaster64 提交 —— 是在 Adamant `518b3173` 上采集的，也就是本 fork 所源自的那个提交：本代码树之后新增的服务相关工作
+并不在这些数字里，而且这里还没有任何一行是在本 fork 自己的构建上采集的。每一行都会记录它测量时所用的引擎 `commit`，因此
+任何时候都能把某一行对照它来自的代码树来读。
 
 ## 添加你的运行
 
