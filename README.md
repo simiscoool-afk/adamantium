@@ -41,6 +41,11 @@ pip install -r requirements.txt
 hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-UD-IQ4_XS.basalt --local-dir models
 ```
 
+On Windows, add `-G Ninja` — CMake's own default generator there is Visual Studio, and [platforms](docs/platforms.md)
+tests Ninja. Either way the binaries land in `bin/`: a multi-config generator used to drop them in `bin/Debug/`, which
+put `data/` out of place and left `basalt serve` looking for its Python package one directory too low, and a bare
+`cmake --build build` now builds Release instead of Debug.
+
 The build targets sm_89 by default and also builds for sm_86; `-DCMAKE_CUDA_ARCHITECTURES`
 accepts `86`, `89` or `86;89`, and anything else is refused. The toolchain and test invocations
 used for the results below are in [Ada execution and validation](docs/precision/ada.md), which

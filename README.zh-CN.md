@@ -29,6 +29,11 @@ pip install -r requirements.txt
 hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-UD-IQ4_XS.basalt --local-dir models
 ```
 
+在 Windows 上请加上 `-G Ninja`：CMake 在该平台的默认生成器是 Visual Studio，而 [平台](docs/zh/platforms.md)
+测试的是 Ninja。无论用哪一种，二进制文件都会落在 `bin/` 里：以前多重配置（multi-config）生成器会把它们放进
+`bin/Debug/`，于是 `data/` 的位置不对，`basalt serve` 也找不到自己的 Python 包（它从可执行文件所在目录往上找一层）；
+而不指定配置的 `cmake --build build` 现在构建的是 Release，而不是 Debug。
+
 构建默认面向 sm_89，也支持 sm_86；`-DCMAKE_CUDA_ARCHITECTURES` 接受 `86`、`89` 或 `86;89`，其他值会被拒绝。下面结果所使用的工具链和测试调用方式记录在 [Ada 平台的执行与验证](docs/zh/precision/ada.md) 中，该页同时列出 Ampere 上仍未完成的工作。
 
 二进制和文件格式的名称保持为 `basalt` 和 `.basalt`：这些 pack 仍然是 Basalt 读取的同一批文件，一个改名的分支会破坏所有现有模型。Adamant 是项目名，不是新格式。
