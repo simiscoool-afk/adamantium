@@ -41,6 +41,14 @@ Windows 上：`py -3 -m venv .venv`，然后 `.venv\Scripts\pip install -r requi
 会强制执行这一点。每个接缝都有 Linux 与 Windows 两份实现，Linux 实现就是你本来会写的那段代码，并在 `tests/platform/`
 中有一个两边都运行的测试。路径一律 UTF-8，并经过平台的文件调用。
 
+## 视频用的 FFmpeg
+
+视频输入在运行时加载 FFmpeg 的共享库（6、7 或 8 版的 libavformat、libavcodec、libavutil 与 libswscale；既不链接也不随附任何
+东西）。Linux：发行版的运行时包（Ubuntu 26.04 上的 `libavformat62` 及其同族，24.04 上的 `libavformat60`），由系统加载器找到。
+Windows：`basalt.exe` 旁边或 `PATH` 目录中的一个 FFmpeg 共享构建（`avformat-62.dll` 及其余部分，来自 gyan.dev 或 BtbN）；
+从不搜索当前目录。没有它们时视频是关闭的，服务器会说明原因。GPU 解码需要带 NVDEC 的 FFmpeg 构建（发行版的包与 gyan.dev、
+BtbN 的构建都带有）；没有它帧就在 CPU 上解码。
+
 ## Windows 限制
 
 - WDDM 下 pinned memory 受驱动上限约束：整个 arena 无法注册时，pinned 切片被限制在 `RAM/2 - 8 GiB`。

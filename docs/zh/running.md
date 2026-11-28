@@ -17,6 +17,14 @@
 
 每个槽位保留两个 checkpoint（系统提示词末尾、最后一轮），因此共用长系统提示词的请求只读一次。
 
+### 会话亲和
+
+开启 `--parallel` 后，指定了会话的请求会进入该会话上次使用的槽位，下一轮就在已有的 K/V 上继续。会话取自这些请求头里第一个
+被设置的，其次是请求体的 `session_id`：`x-llm-flow-id`、`x-claude-code-session-id`、`x-session-id`、`x-session-affinity`。
+都没有指定的请求按最长公共前缀挑选槽位，其次是最近最少使用的。当该会话的槽位正忙时，请求走平常的挑选逻辑，而这个槽位成为
+该会话新的槽位。Claude Code 为一个会话及其并行的 subagent 发送同一个 `x-claude-code-session-id`，所以它们重叠的请求会分散到
+不同槽位。
+
 ### 与解码槽位并行的提示词
 
 16,384 个 token 以内的提示词一次读完，槽位等待几秒。更长的提示词在自己的线程上与它们并行读取，槽位继续解码。期间到达的
@@ -88,3 +96,30 @@ Basalt 会拒绝让机器没有内存可用的设置，并且绝不会缩小你�
 
 `dynamic` 为每张图借用缓存的最后几个槽位，之后再填回（约 70 ms），所以之后缓存完全一致。请求可以命名哪些图像：
 [图像来源](configuration/image-sources.md)。图像不能放在系统提示词里。
+
+## 视频
+
+开启图像输入后，Qwen3.8-Flash-Next 也能读取视频。用户消息像指定图像一样指定视频，来源也相同：
+[图像来源](configuration/image-sources.md)：
+
+| API | 部件 |
+| --- | --- |
+| OpenAI chat | `{"type": "video_url", "video_url": {"url": "..."}}`；llama.cpp 的 `{"type": "input_video", "input_video": {"url": "..."}}` |
+| Responses | `{"type": "input_video", "video_url": "..."}` |
+| Anthropic | `{"type": "video", "source": {"type": "base64", "media_type": "video/mp4", "data": "..."}}`，或 `url` 来源 |
+
+采样帧的方式与模型自己的处理器一致：每秒 2 帧，4 到 768 帧，均匀分布。部件可以设置 `fps`（最大 60）与 `max_frames`
+（4 到 768）。所有帧缩放到同一尺寸，使整段视频能装进 `video-max-tokens`（默认 8192 个图像 token），每两帧作为一张图读取，
+并在提示词里带上时间。不读取音频与旋转元数据：手机拍的竖屏片段会横着到达。
+
+解码使用机器上的 FFmpeg 6、7 或 8（[平台](platforms.md#视频用的-ffmpeg)）。启动时服务器打印
+`video  on, FFmpeg 8 (...)`，或者打印 `video  off` 并给出原因，此后视频请求会连同该原因被拒绝。一个视频最大 1 GiB。
+
+帧在编码器所在的 GPU 上用 NVDEC 解码（H.264、HEVC、AV1、VP9 以及 FFmpeg 的 NVDEC 支持的更老的编码）；NVDEC 拒绝的码流在
+CPU 上解码，像素完全相同。`dynamic` 模式下，没有回复在运行时，专家缓存把解码所需的显存借给 NVDEC（借出与填回各需几十毫秒）；
+如果有回复正在运行，视频就在 CPU 上解码，而回复继续进行直到帧被编码完成。关于同一段视频的下一个问题，无论在同一个聊天还是新的
+聊天里，都从已经读取的视频开始。
+
+NVFP4 pack、`dynamic`、400 W + 180 W、冷启动、从请求到第一个 token 的时间（由上游在 Blackwell 上测得；本分叉不构建 NVFP4 pack，
+Ada 上的实测仍未完成）：30 秒 1280x720 的片段（8,202 个 prompt token）2.7 秒；一分钟 3840x2160 的 HEVC 5.2 秒（解码 2.6 秒、
+编码 0.3 秒、读取 prompt 1.9 秒）；1920x1080 的 H.264 为 4.3 秒。同一段 30 秒视频上的下一个问题：0.4 秒。
