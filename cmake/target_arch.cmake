@@ -24,13 +24,19 @@ endif()
 set(BASALT_CUDA_CC "")
 foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
   string(REGEX REPLACE "[-a].*$" "" _base "${_a}")     # 120-real / 121a are still 120 / 121
-  if(NOT _base MATCHES "^(120|121)$" OR (BASALT_CUDA_CC AND NOT _base STREQUAL BASALT_CUDA_CC))
-    message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is '${CMAKE_CUDA_ARCHITECTURES}': basalt builds for one compute capability, 12.0 or 12.1 (peer-arch kernels are compiled separately)")
+  if(NOT _base MATCHES "^(86|89|120|121)$" OR (BASALT_CUDA_CC AND NOT _base STREQUAL BASALT_CUDA_CC))
+    message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is '${CMAKE_CUDA_ARCHITECTURES}': basalt builds for one compute capability, 8.6, 8.9, 12.0 or 12.1 (peer-arch kernels are compiled separately)")
   endif()
   set(BASALT_CUDA_CC ${_base})
 endforeach()
-# the architecture of the targets that use the FP4 / block-scaled tensor-core instructions
-set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")
+# SPIKE (Adamant/Ampere port): the FP4 / block-scaled tensor-core targets. There is no `86a`/`89a` instruction set,
+# so below 120 the "a" targets get the plain architecture and their block-scaled PTX is expected to fail to
+# assemble - that failure is the inventory this spike is after, not something to hide.
+if(BASALT_CUDA_CC MATCHES "^(120|121)$")
+  set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")
+else()
+  set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real")
+endif()
 add_compile_definitions(BASALT_CUDA_CC=${BASALT_CUDA_CC})
 if(BASALT_ARM64)
   include(${CMAKE_CURRENT_LIST_DIR}/arm64.cmake)
