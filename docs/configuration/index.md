@@ -79,6 +79,7 @@ Command line `--name`; the Where column says which config block takes it.
 | `reasoning-budget-tokens` | entry | integer | `0` | Thinking budget for requests that name none. A request's own value wins. |
 | `thinking-loop-tokens` | entry | integer | `256` | End thinking when one token repeats this many times in a row; `0` turns it off. |
 | `answer-room` | entry | `auto` or integer | `auto` | Output tokens kept for closing the thinking and the answer; thinking is limited to the cap minus that reserve. A whole number is the reserve (`0`: none kept). See [sampling](sampling.md). |
+| `thinking-wrap-up` | entry | switch (`--no-thinking-wrap-up`) | off | Close a thinking that reached its budget with one sentence in the model's voice before the close tag, which curbs the stray tool call a mid-sentence cut sometimes produces. The sentence reaches the client inside `reasoning_content`. See [sampling](sampling.md). |
 | `config` | command line | path | none | The config file. Command line only. |
 
 ## Model and GPUs

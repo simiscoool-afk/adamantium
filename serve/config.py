@@ -24,9 +24,12 @@ CONFIG_PATHS = ("model", "tokenizer", "image-dir")       # relative to the confi
 ENTRY_OPTIONS = frozenset({"model", "alias"})
 MODEL_OPTIONS = frozenset({
     "gpu", "vision", "parallel", "slot-full-context", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
-    "grammar", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "temperature", "top-p", "top-k", "min-p",
-    "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
+    "grammar", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "thinking-wrap-up", "temperature",
+    "top-p", "top-k", "min-p", "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed",
+    "video-max-tokens"})
 GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
+WRAP_UP_DEFAULT = False                     # `thinking-wrap-up`: the wrap-up is text the server writes into what the
+                                            # client reads as the model's thinking, so a caller asks for it
 
 
 def engine_flags_of(engine_bin: str) -> set[str] | None:
@@ -572,6 +575,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--grammar", action=argparse.BooleanOptionalAction, default=GRAMMAR_DEFAULT,
                     help="hold every tool call and JSON response format to a grammar in the engine (on by default; a request "
                          "with strict: true gets it either way); --no-grammar turns it off")
+    ap.add_argument("--thinking-wrap-up", action=argparse.BooleanOptionalAction, default=WRAP_UP_DEFAULT,
+                    help="when a request's thinking reaches its budget, close it with one sentence in the model's voice "
+                         "(\"I have thought about this long enough; time to give my answer.\") before the close tag, which "
+                         "curbs the stray tool call a thinking cut off mid-sentence sometimes produces; --no-thinking-wrap-up "
+                         "(the default) writes the bare close tag")
     ap.add_argument("--api-key", default="",
                     help="require this key on /v1/* (Authorization: Bearer ... or x-api-key); command line only, "
                          "not allowed in a --config file")

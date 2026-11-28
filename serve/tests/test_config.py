@@ -468,6 +468,14 @@ class SlotContext(unittest.TestCase):
         self.assertEqual(self.context(["--parallel", "4", "--max-context", "262144"],
                                       {"server": {"slot-full-context": True}}), 262144)
 
+    def test_thinking_wrap_up_switch(self):
+        """off unless asked: the wrap-up is text the server writes into what the client reads as the model's thinking."""
+        self.assertIs(parse([])[0].thinking_wrap_up, False)
+        self.assertIs(parse(["--thinking-wrap-up"])[0].thinking_wrap_up, True)
+        self.assertIs(parse(["--no-thinking-wrap-up"])[0].thinking_wrap_up, False)
+        self.assertIs(parse([], {"server": {}, "engine": {"thinking-wrap-up": True}})[0].thinking_wrap_up, True)
+        self.assertIs(parse([], {"server": {}, "engine": {"thinking-wrap-up": False}})[0].thinking_wrap_up, False)
+
     def test_answer_room_setting(self):
         """auto by default; auto or a whole number of tokens by the command line or the config; anything else is refused."""
         self.assertEqual(parse([])[0].answer_room, "auto")
@@ -513,10 +521,14 @@ class EveryOption(unittest.TestCase):
 
     def test_every_server_option_by_both_paths(self):
         ap = build_parser()
-        for name, act in server_options(ap).items():
+        opts = server_options(ap)
+        for name, act in opts.items():
             # grammar is on by default: its no- form differs (test_grammar)
             if name in ("api-key", "api-key-file", "engine-bin", "grammar"):
                 continue
+            if name.startswith("no-") and name[3:] in opts and act.default is False:
+                continue            # a default-off switch's own off form: that sample is the default, so it proves
+                                    # nothing (a default-on one, `--no-grammar`, is still tried)
             v = "localhost" if name == "host" else self.sample(act)
             if isinstance(act, argparse._AppendAction):
                 cli, cfgv = ["--" + name, str(v)], [v]
