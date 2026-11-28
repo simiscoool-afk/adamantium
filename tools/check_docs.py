@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The docs keep their own promises: links resolve, and every English page has its Simplified-Chinese mirror and back.
+"""The docs keep their own promises: links resolve, and the Chinese pages that exist stay honest.
 
 Three rules, each with no legitimate exception in this repository, so a failure is always a defect to fix (in the docs,
 or in this file if a rule has genuinely changed):
@@ -7,8 +7,9 @@ or in this file if a rule has genuinely changed):
 1. A relative link to a `.md` names a file that exists, and when it names a section, a heading that exists there.
    A reworded heading leaves its links behind. Anchors are per-language: a Chinese heading's anchor is Chinese, so a
    link copied from an English page into its mirror breaks even though the mirror has the same section.
-2. Every page under `docs/` has a `docs/zh/` twin, and `docs/zh/` holds no page without an English original.
-   The fork's rule: an English page ships with its translation.
+2. Every page under `docs/zh/` has an English original. `docs/` is the source and the translation follows it, never the
+   other way round, so a Chinese page whose English was renamed or dropped now contradicts the source. New pages need
+   no translation: this fork documents in English.
 3. Every page under `docs/zh/` links back to its English original in its first lines, by the right relative path.
 
     python3 tools/check_docs.py [PATH ...]      # defaults to docs/, the README and CONTRIBUTING pairs
@@ -73,12 +74,11 @@ def bad_links(path: Path) -> list[str]:
 
 
 def mirrors() -> list[str]:
-    """`docs/` and `docs/zh/` page for page, and each Chinese page's link back to its English original."""
+    """Every Chinese page has its English original, and links back to it. Adding an English page asks for no
+    translation; deleting or renaming one leaves a Chinese page stranded, and that is what this reports."""
     out = []
     en = {p.relative_to(DOCS) for p in DOCS.rglob("*.md") if p.relative_to(DOCS).parts[0] != "zh"}
     zh = {p.relative_to(ZH) for p in ZH.rglob("*.md")}
-    for rel in sorted(str(r) for r in en - zh):
-        out.append(f"{DOCS / rel}: no Simplified-Chinese twin (docs/zh/{rel} is missing)")
     for rel in sorted(str(r) for r in zh - en):
         out.append(f"{ZH / rel}: no English original (docs/{rel} is missing)")
     for rel in sorted(zh & en):

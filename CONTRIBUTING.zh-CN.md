@@ -54,7 +54,7 @@ Adamant 的目标是在 NVIDIA Ada GPU 上运行 Qwen3.8-Flash-Next，并接受 
 - 绝不 amend 或 force-push 共享分支；要加新 commit。
 - 仓库里不放笔记、草稿文件或生成的报告。
 - 文档：单个文件不超过 300 行；更长的主题拆成一个文件夹里的多个文件；文档保持简短、无状态、不重复。网页 UI 文案使用正确的大小写（"Adamant"），且不使用长破折号。
-- 文档是双语文档：每个英文文档都有一个简体中文对应文件（`docs/` 镜像到 `docs/zh/`，另有 `README.zh-CN.md`、`CONTRIBUTING.zh-CN.md`），在顶部互相链接。一对文件要在同一个 commit 里一起改。相对链接要指向确实存在的文件与标题，而锚点是按语言各自的：中文标题的锚点是中文的。`tools/check_docs.py` 会强制执行这一点，`python3 tools/check_docs.py` 跑起来很快。完整规则见 `AGENTS.md`。
+- 文档用英文撰写：新页面不需要翻译。已经有简体中文对应文件的页面（`docs/` 镜像到 `docs/zh/`，另有 `README.zh-CN.md`、`CONTRIBUTING.zh-CN.md`，在顶部互相链接）继续保持 —— 一对文件要在同一个 commit 里一起改。相对链接要指向确实存在的文件与标题，而锚点是按语言各自的：中文标题的锚点是中文的，把英文的 `#anchor` 复制进中文页面就是一个坏链接；中文页面要保留它的英文原文以及回到原文的链接。`tools/check_docs.py` 会强制执行这一点，`python3 tools/check_docs.py` 跑起来很快。完整规则见 `AGENTS.md`。
 - PR 描述要列出：改了什么、一致性测试结果、microbench 和 `basalt-bench` 的前后对比（注明功耗限制），以及质量检查结果。
 
 ## 其他贡献方式
