@@ -45,6 +45,9 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
                          "elaboration."}
 # the Qwen dialect's closer of thinking; other dialects carry their own
 REASONING_CLOSE = "\n</think>\n\n"
+# what `--thinking-wrap-up` writes before the close when a request's thinking reaches its BUDGET: the bare close tag
+# cuts the model off mid-thought, and an agent then meets the occasional tool call answering nothing
+REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
 # Automatic answer room: thinking leaves the answer max(512, cap // 4) tokens, at most half the cap; a cap below
 # ANSWER_ROOM_MIN_CAP is too small to split and is left as it is.
 ANSWER_ROOM_MIN_CAP = 32
@@ -148,6 +151,7 @@ class Service:
         self.reasoning_budget_tokens = 0                 # default thinking budget (0: none)
         self.answer_room: str | int = "auto"             # answer reserve when thinking: "auto" or a fixed token count (0: none)
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
+        self.thinking_wrap_up = False                    # --thinking-wrap-up: close a budget's thinking with a sentence
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self.stop_ids = {t for s in self.dialect.stop_texts for t in tokenizer.encode(s, parse_special=True)}
 
@@ -1343,7 +1347,13 @@ class Service:
                             print("[server] the model ended while thinking, closing it for an answer", flush=True)
                         elif wrap:
                             budget = None
-                            extra = self.tok.encode(self.dialect.reasoning_close + (force or ""), parse_special=True)
+                            # --thinking-wrap-up off (the default) writes the bare close, exactly as before. On, a
+                            # thinking that reached its budget, or that the client asked to end, gets the dialect's
+                            # one-sentence wrap-up first; a thinking that stopped repeating one token answers straight
+                            # from the close, since there is no half-finished thought to round off.
+                            close = self.dialect.reasoning_close if looped or not self.thinking_wrap_up else \
+                                (self.dialect.reasoning_wrap_up or self.dialect.reasoning_close)
+                            extra = self.tok.encode(close + (force or ""), parse_special=True)
                             force = None
                             if max_new - n - len(extra) < 1:
                                 break                   # no room to answer: "length"

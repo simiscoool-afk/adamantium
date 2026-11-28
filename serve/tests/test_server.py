@@ -2960,6 +2960,37 @@ class ThinkingBudget(unittest.TestCase):
         self.assertEqual(b["usage"]["completion_tokens"], 20 + len(extra) + len(ThinkingEngine.ANSWER) + 1)
         self.assertEqual(b["usage"]["prompt_tokens"], len(first))
 
+    def test_the_wrap_up_switch_writes_the_sentence_at_a_budget(self):
+        """--thinking-wrap-up: the sentence goes in the thinking and in what the next pass reads. Off is the test
+        above, which still sees the bare close tag."""
+        from serve.service import REASONING_WRAP_UP
+        self.svc.thinking_wrap_up = True
+        code, b = self.openai(reasoning_budget_tokens=20)
+        self.assertEqual(code, 200, b)
+        msg = b["choices"][0]["message"]
+        self.assertEqual(msg["reasoning_content"], ThinkingEngine.THOUGHT[:20] + REASONING_WRAP_UP.split("</think>")[0])
+        self.assertEqual(msg["content"], ThinkingEngine.ANSWER)
+        self.assertEqual(b["choices"][0]["finish_reason"], "stop")
+        first, second = self.engine.prompts
+        extra = self.tok.encode(REASONING_WRAP_UP, parse_special=True)
+        self.assertEqual(second, first + self.tok.encode(ThinkingEngine.THOUGHT[:20]) + extra)
+        self.assertEqual(b["usage"]["completion_tokens"], 20 + len(extra) + len(ThinkingEngine.ANSWER) + 1)
+
+    def test_the_wrap_up_switch_leaves_a_repeated_token_at_the_bare_close(self):
+        """The sentence rounds off a thought a budget cut short; a thinking that stopped repeating one token has
+        nothing to round off, so the switch leaves that close bare."""
+        from serve.service import REASONING_CLOSE
+        self.svc.thinking_wrap_up = True
+        self.svc.answer_room = 0                          # no budget: only the repeated-token guard ends the thinking
+        self.engine.THOUGHT = "a" * 400                   # one byte-token, repeated past the guard's 256
+        code, b = self.openai()
+        self.assertEqual(code, 200, b)
+        self.assertEqual(len(self.engine.prompts), 2)
+        close = self.tok.encode(REASONING_CLOSE, parse_special=True)
+        self.assertEqual(self.engine.prompts[1][-len(close):], close)
+        self.assertNotIn("long enough", self.tok.decode(self.engine.prompts[1]))
+        self.assertNotIn("long enough", b["choices"][0]["message"]["reasoning_content"])
+
     def test_a_token_repeated_in_the_thinking_ends_it(self):
         """256 of one token in a row inside the thinking: the thinking is ended and the model answers."""
         from serve.service import REASONING_CLOSE

@@ -64,6 +64,14 @@ them, and decode speed stays within a few percent.
     `--answer-room 100`. A negative number, `true`, `false` or any other text is refused at start.
   Examples: `"answer-room": "auto"`, `"answer-room": 2048` (think longer at large caps), `"answer-room": 0` (no reserve).
   - A request's explicit budget of 0 or less opts out in every mode.
+- **Wrap-up sentence.** `--thinking-wrap-up` (off by default) closes a thinking that reached its budget with one sentence
+  in the model's own voice, `I have thought about this long enough; time to give my answer.`, before the close tag: the bare
+  tag cuts the model off mid-thought, and an agent then meets the occasional `run_command` that answers nothing. The
+  sentence is the server's rather than the model's and arrives in `reasoning_content` like the rest of the thinking, and the
+  next pass reads it as part of the prompt. `/v1/answer_now` closes the same way while the switch is on. A thinking ended
+  because it repeated one token keeps the bare close either way — there is no half-finished thought to round off. The
+  author of the change measured the answers that came back as a tool call falling from 7 to 0 across 150 code prompts
+  (one-sided p = 0.008).
 
 ## Answer now
 

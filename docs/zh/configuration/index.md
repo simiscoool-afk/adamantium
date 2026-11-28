@@ -77,6 +77,7 @@ bin/basalt serve MODEL.basalt [--python PY] [options]
 | `reasoning-budget-tokens` | 条目 | 整数 | `0` | 请求未指定时用于思考的预算。请求自己的值优先。 |
 | `thinking-loop-tokens` | 条目 | 整数 | `256` | 同一个 token 连续重复这么多次时结束思考；`0` 关闭。 |
 | `answer-room` | 条目 | `auto` 或整数 | `auto` | 为收束思考和给出答案预留的输出 token 数；思考被限制在上限减去这个预留量。整数就是预留量（`0`：不预留）。见 [采样](sampling.md)。 |
+| `thinking-wrap-up` | 条目 | 开关（`--no-thinking-wrap-up`） | 关闭 | 思考达到预算时，在结束标记之前先用一句模型口吻的话收束；这能减少被中途截断的思考偶尔产生的多余工具调用。这句话会出现在客户端读到的 `reasoning_content` 里。见 [采样](sampling.md)。 |
 | `config` | 命令行 | 路径 | 无 | 配置文件。仅命令行。 |
 
 ## 模型与 GPU
