@@ -28,7 +28,7 @@ HISTORY = [{"role": "user", "content": "first"},
 def qwen_service():
     tok = ByteTokenizer()
     return Service(MockEngine(tok, "</think>ok", max_context=4096), tok, ChatTemplate.from_file(TEMPLATE),
-                   model_name="qwen", dialect=Qwen4Exp())
+                   model_name="qwen", dialect=Qwen())
 
 
 def harness_body(effort, caps=None, preserve=False):
@@ -61,7 +61,7 @@ class Caps(unittest.TestCase):
         source = TEMPLATE.read_text()
         for needle in ("<tool_call>", "reasoning_effort", "preserve_thinking", "message.role == \"system\""):
             self.assertIn(needle, source)
-        self.assertTrue(all(Qwen4Exp.caps.values()))
+        self.assertTrue(all(Qwen.caps.values()))
 
 
     def test_props_reports_the_shown_and_named_models_caps(self):
