@@ -75,7 +75,7 @@ bin/basalt serve MODEL.basalt [--python PY] [options]
 | `temperature`、`top-p`、`top-k`、`min-p`、`presence-penalty`、`frequency-penalty`、`repetition-penalty`、`penalty-last-n`、`seed` | 条目 | 数字（`top-k`、`penalty-last-n`、`seed` 为整数） | 模型文件的 `sampling`，否则引擎的 | 请求未给出该字段时的默认值。见[采样](sampling.md)。 |
 | `reasoning-budget-tokens` | 条目 | 整数 | `0` | 请求未指定时用于思考的预算。请求自己的值优先。 |
 | `thinking-loop-tokens` | 条目 | 整数 | `256` | 同一个 token 连续重复这么多次时结束思考；`0` 关闭。 |
-| `answer-room` | 条目 | 开关（`--no-answer-room`） | 开启 | 为收束思考和给出答案预留空间（上限 1,024 token 或更多）。 |
+| `answer-room` | 条目 | `auto` 或整数 | `auto` | 为收束思考和给出答案预留的输出 token 数；思考被限制在上限减去这个预留量。整数就是预留量（`0`：不预留）。见 [采样](sampling.md)。 |
 | `config` | 命令行 | 路径 | 无 | 配置文件。仅命令行。 |
 
 ## 模型与 GPU
