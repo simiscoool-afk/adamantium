@@ -7,7 +7,9 @@
 //      bitwise the same whatever the token count and column; gr_read bitwise the one-token read.
 //   2. Gemm::bf16_w (the prompt path's product on a copy) against Gemm::bf16 on the bf16 matrix and against a
 //      double-precision product with the copy's exact values, on the prompt path's hc shapes, with a scratch that holds
-//      the whole matrix and with one that slices it (within fp32 rounding: cuBLAS's kernel can change with the width).
+//      the whole matrix and with one that slices it. Both products are checked against the exact value; the two against
+//      each other within 8 * eps * sqrt(K), the width of a changed fp32 summation order (cuBLAS picks another kernel
+//      for the narrower product).
 //   3. --bench: the read's time (weights cold in L2) and the products' time against the bf16 ones.
 //
 //     build/hc8_parity [--bench]
@@ -25,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -247,7 +250,7 @@ int main(int argc, char** argv) {
         cudaStreamSynchronize(st);
         const std::vector<float> y0 = get(Y0, (size_t) s.T * ldy), y1 = get(Y1, (size_t) s.T * ldy),
                                  y2 = get(Y2, (size_t) s.T * ldy);
-        Err eb, ex;
+        Err eb, ex, ex2;
         for (int64_t t = 0; t < s.T; ++t)
             for (int64_t n = 0; n < s.N; ++n) eb.add(y1[t * ldy + n], y0[t * ldy + n]);
         std::uniform_int_distribution<int64_t> pt(0, s.T - 1), pn(0, s.N - 1);
@@ -259,16 +262,23 @@ int main(int argc, char** argv) {
                 ref += x * (double) hq[n * s.K + i] * (double) f16f(hs[n * v.srow + i / 32]);
             }
             ex.add(y1[t * ldy + n], (float) ref);
+            ex2.add(y2[t * ldy + n], (float) ref);      // the sliced product, at the very same points
         }
-        Err es;   // row slices: cuBLAS may pick another kernel for the narrower product (another summation order)
+        Err es;   // row slices: cuBLAS answers the narrower product with another kernel, so another summation order
+                  // over K. Two fp32 sums of the same terms in different orders sit about eps*sqrt(K) apart, and that
+                  // is what this measures — RTX A2000 (sm_86), T=512 K=10240: 1.98e-05 for the 1 Mi scratch's
+                  // 102/102/102/14 and 1.20e-05 for equal slices, against eps*sqrt(K) = 1.21e-05, with every one of
+                  // them as close to the exact double product as the whole one is (see the printed columns).
         for (int64_t t = 0; t < s.T; ++t)
             for (int64_t n = 0; n < s.N; ++n) es.add(y2[t * ldy + n], y1[t * ldy + n]);
-        const bool sliced = es.rel() < 1e-5;
+        const double slice_bar = 8.0 * std::numeric_limits<float>::epsilon() * std::sqrt((double) s.K);
         std::printf("%s: vs bf16 max abs %.3e (rel %.3e) | vs the copy in double max abs %.3e (rel %.3e) | sliced vs whole "
-                    "rel %.1e\n", s.what, eb.abs, eb.rel(), ex.abs, ex.rel(), es.rel());
+                    "rel %.3e (bar %.1e) | sliced vs the copy in double rel %.3e\n",
+                    s.what, eb.abs, eb.rel(), ex.abs, ex.rel(), es.rel(), slice_bar, ex2.rel());
         expect(ex.rel() < 5e-3, "the product against the copy in double");
+        expect(ex2.rel() < 5e-3, "the sliced product against the copy in double");
         expect(eb.rel() < 5e-2, "the product against bf16");
-        expect(sliced, "row slices");
+        expect(es.rel() < slice_bar, "row slices");
         cudaFree(dX); cudaFree(Y0); cudaFree(Y1); cudaFree(Y2);
     }
 
