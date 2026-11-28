@@ -283,7 +283,8 @@ class PerGpu(unittest.TestCase):
         s = self.telemetry([0, 1]).sample()
         self.assertEqual([g["index"] for g in s["gpus"]], [0, 1])
         for g in s["gpus"]:
-            self.assertEqual(set(g), {"index", *GPU_KEYS})
+            self.assertEqual(set(g), {"index", "name", *GPU_KEYS})
+        self.assertEqual([g["name"] for g in s["gpus"]], ["Card 0", "Card 1"])
         self.assertEqual([g["power_limit"] for g in s["gpus"]], [400.0, 600.0])          # not summed
         self.assertEqual([g["mem_used"] for g in s["gpus"]], [100, 200])
         self.assertNotIn("gpu_power", s)
