@@ -6,6 +6,7 @@ Releases, newest first. Entries up to the fork point are Basalt's; Adamant start
 
 | Release | Date | Summary |
 | --- | --- | --- |
+| [0.3.4](0.3.4.md) | 2026-11-28 | This fork's own release: `--api-key-file`, `--thinking-wrap-up` (off by default), `/v1/v1` for Anthropic base URLs, an honest stop and multi-pass timing in `/metrics`, `convert --dry-run` sizing hc8, `basalt-bench` keeping every `--exp`, a generator-independent `bin/`, and a complete GPU suite on Ampere (105/105). Nothing removed or renamed. |
 | [0.3.3](0.3.3.md) | 2026-11-12 | Answer now (`/v1/answer_now`) and the `/props` capabilities list, logprobs on all three APIs, documents and video in messages, session-affinity slots, faster Flash-Next long prompts on one card. `--no-answer-room` → `--answer-room 0`; `pypdf` added. |
 | [0.3.2](0.3.2.md) | 2026-11-08 | A faster clean build, `tools/package_release.py` for Linux and Windows x64 archives, an install that finds its files beside `bin/`, a RAM tier that keeps the file cache its floor, Q6_K short-row and AVX-512 exact-row kernels. |
 | [0.3.1](0.3.1.md) | 2026-11-08 | Experts on the SSD are said in the log, the console and the stats page; drafting in every slot; a shared peer-card prompt path; faster decode kernels; new packs; one RAM reserve and guard for every model (`--ram-reserve-mib`); default context 8,192. |
