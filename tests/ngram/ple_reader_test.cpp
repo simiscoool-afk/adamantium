@@ -478,7 +478,8 @@ int main(int argc, char** argv) {
         const int q8 = q8_decode_check();
         const int bf16 = bf16_decode_check();
         const int warm = warm_rows_check(dir);
-        return r90 != 0 ? r90 : r110 != 0 ? r110 : r170 != 0 ? r170 : r320 != 0 ? r320 : q8 != 0 ? q8 : warm;
+        return r90 != 0 ? r90 : r110 != 0 ? r110 : r170 != 0 ? r170 : r320 != 0 ? r320 : q8 != 0 ? q8
+                            : bf16 != 0 ? bf16 : warm;
     }
     if (!gguf.empty()) return real(gguf, rows, tokens, inflight, direct_first, direct_only, stress_secs);
     std::fprintf(stderr, "nothing to do\n");
