@@ -117,7 +117,11 @@ def openai_collect(chunks) -> dict:
     calls = [by_index[i] for i in sorted(by_index)]
     if last["choices"][0]["finish_reason"] != "tool_calls":
         calls = [c for c in calls if _is_json(c["function"]["arguments"])]   # a call the output ended inside
-    msg = {"role": "assistant", "content": "".join(content) or None}
+    text = "".join(content)
+    # null is OpenAI's marker for "no text here, the answer is the tool call", so it goes with a call that carried no
+    # text of its own. Text beside a call is still sent (dropping it would lose what the model said), and a reply with
+    # no text and no call - a reasoning model that spent max_tokens thinking - is a truncation, which answers "".
+    msg = {"role": "assistant", "content": None if (calls and not text) else text}
     if "".join(reasoning):
         msg["reasoning_content"] = "".join(reasoning)
     if calls:
