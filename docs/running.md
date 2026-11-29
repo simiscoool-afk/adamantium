@@ -56,6 +56,11 @@ read the vision projector inside it.
 The server's address serves a page, updated every second from `/metrics`, `/slots` and `/api/logs`: GPU load, power, VRAM and temperature,
 RAM and disk, decode and prefill rates with 60 s charts, slots, the newest requests, and the console lines.
 
+Start the server with `--api-monitor` and `/api-monitor` adds a request browser: the last 100 calls per model with
+their prompt, answer, reasoning and tool calls, side by side. It is a flag rather than a feature you get, because
+what it keeps is what people asked your model and what it said back — held in RAM, served to whoever has the API key,
+and gone when the server restarts.
+
 Three quiet figures sit in it, each from `/metrics`:
 
 - `N chats cached · X GiB` at the right of the Speed footer: the conversations parked in RAM (`conversation`: `parked`,
