@@ -115,7 +115,7 @@ not.
 |---|---|
 | `GET /health` | up, loaded, loading, percent, context, whether a key is wanted, swap state. No key. |
 | `GET /props` | what the server is: version, model and alias, geometry, the flags it was started with |
-| `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures. `?model=` for one model |
+| `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures. `?model=` for one model; `?format=prometheus` (or an `Accept: application/openmetrics-text`) answers Prometheus 0.0.4 text instead of JSON |
 | `GET /status` | the current or last request, its rate, and the tail of its answer |
 | `GET /slots` | one row per decoding slot: what it holds, what it is doing |
 | `GET /api/logs` | the server's own recent log lines |

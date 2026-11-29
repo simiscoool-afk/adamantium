@@ -406,7 +406,22 @@ def make_handler(target: Service | Router):
                 return
             if path == "/metrics":
                 if self._authorized():
-                    name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+                    qs = parse_qs(urlsplit(self.path).query)
+                    name = qs.get("model", [None])[0]
+                    from serve.prometheus import CONTENT_TYPE as PROM_CT, render_prometheus, wants_prometheus
+                    if wants_prometheus(self.headers.get("Accept"), qs.get("format", [None])[0]):
+                        svcs = [router.service_for(name)] if name is not None else list(router.services)
+                        if svcs and svcs[0] is None:
+                            self._json(404, {"error": {"message": "model not found"}})
+                            return
+                        body = render_prometheus([(router.metrics(s), s.prom_snapshot()) for s in svcs]).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", PROM_CT)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                     shown = router.shown() if name is None else router.service_for(name)
                     if shown is None:
                         self._json(404, {"error": {"message": "model not found"}})
@@ -574,6 +589,7 @@ def make_handler(target: Service | Router):
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)             # one open record per generation request, this thread's
                 self.svc.request_ctx.path = path
+                self.svc.request_ctx.arrived = time.time()   # arrival, so end-to-end figures count the wait for a slot
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     if path == "/v1/responses":

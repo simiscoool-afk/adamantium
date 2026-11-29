@@ -142,6 +142,8 @@ class Service:
         self.started_at = time.time()
         self.status_lock = threading.Lock()
         self.monitor = Monitor(self)   # the last requests and their answers, on /api-monitor
+        from serve.prometheus import PromStats   # imported here: a server nobody scrapes pays nothing for it
+        self.prom = PromStats()                  # the latency histograms and finish/draft totals /metrics renders
         self.live_lock = threading.Lock()               # one combined live line per LIVE_EVERY_S, whichever request is first
         self.live_at = 0.0
         # GPU sharing, all off by default: idle unload seconds, min free VRAM to load, a command run before loading
@@ -691,6 +693,11 @@ class Service:
         return {"engine": engine, "live": live, "requests": hist[::-1][:REQUESTS_SHOWN], "best": best,
                 "totals": totals, "conversation": dict(getattr(self.engine, "conversation", None) or {}),
                 "hardware": tel["now"], "hardware_static": tel["static"], "history": tel["history"]}
+
+    def prom_snapshot(self) -> dict:
+        """Thread-safe snapshot of the Prometheus counters and latency histograms."""
+        with self.status_lock:
+            return self.prom.snapshot()
 
     def _drop_stale_best(self) -> None:
         """A best is a fact about the engine that produced it: a restarted engine (another model, other flags, a
@@ -1436,6 +1443,13 @@ class Service:
                                                               "accepted": last.get("drafts_accepted"), "at": time.time()}
                             ft = st.get("first_token")
                             ttft = ft - st["started"] if ft and st.get("started") else None
+                            # Prometheus watches the request from arrival, so its numbers include the turn spent queued
+                            arrived = getattr(self.request_ctx, "arrived", None) or started
+                            now_done = time.time()
+                            self.prom.record(finish=finish, ttft_s=(ft - arrived) if ft else None,
+                                             duration_s=now_done - arrived, decode_ms=last.get("decode_ms"),
+                                             output_tokens=n, drafts_offered=last.get("drafts_offered"),
+                                             drafts_accepted=last.get("drafts_accepted"))
                             windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
                             dl = window_tokens / windows if windows else None
                             self.history.append({
