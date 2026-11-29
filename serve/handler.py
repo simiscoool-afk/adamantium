@@ -294,7 +294,30 @@ def make_handler(target: Service | Router):
                 data = b"data: " + json.dumps({"error": err}, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
 
+        # The error `type` an answer means when it names none; both dialects use these names for these statuses.
+        STATUS_TYPE = {400: "invalid_request_error", 401: "authentication_error", 403: "permission_denied_error",
+                       404: "not_found_error", 409: "invalid_request_error", 413: "request_too_large",
+                       415: "invalid_request_error"}
+
+        def _envelope(self, code: int, obj: dict) -> dict:
+            """An error answer in the envelope its own API documents.
+
+            Anthropic's wraps the object in `{"type": "error", ...}` — `_stream_error` has always sent that shape on a
+            stream, so a client that reads both got two different bodies for the same failure — and its error object
+            carries `param` and `code` beside `type` and `message`, which OpenAI's chat error object documents too.
+            A name-less answer (the 404s, the 415) gets the type its status means. Fields are only ever added: a body
+            that already carries its envelope, or names its own type, comes back untouched."""
+            err = obj.get("error")
+            if "type" in obj or not isinstance(err, dict) or "message" not in err:
+                return obj                                        # not an error answer, or already in its envelope
+            filled = {"type": err.get("type") or self.STATUS_TYPE.get(code, "api_error"), "param": None, "code": None}
+            filled.update(err)                                    # what the answer chose wins, a deliberate null too
+            shaped = {"error": filled}
+            return {"type": "error", **shaped} if request_path(self.path).startswith("/v1/messages") else shaped
+
         def _json(self, code, obj, retry_after=None):
+            if code >= 400:
+                obj = self._envelope(code, obj)                   # the same envelope whether or not the stream started
             if self.sse_open:
                 return self._stream_error(obj)
             body = json.dumps(obj, ensure_ascii=False).encode()
