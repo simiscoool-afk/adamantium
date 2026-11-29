@@ -8,6 +8,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 import uuid
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -553,6 +554,13 @@ def make_handler(target: Service | Router):
                 self._json(503, {"error": {"type": "server_error", "message": str(e)}})
             except ClientGone:                               # it left while queued
                 pass
+            except (TypeError, KeyError, IndexError, AttributeError, UnicodeError) as e:
+                # a body shape no reader listed: the client is told and the trace stays here. A socket closed
+                # without an answer reads as a crash to every SDK and leaves the user nothing to quote.
+                traceback.print_exc()
+                if not self.sse_open:                        # mid-answer there is no header left to send
+                    self._json(400, {"error": {"type": "invalid_request_error",
+                                               "message": f"the request body could not be read ({type(e).__name__})"}})
             finally:
                 self._end_request()
 
