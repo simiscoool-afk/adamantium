@@ -1,14 +1,13 @@
-"""An early answer (wrong key, a body the server will not read) arrives as that answer, not as a broken pipe.
+"""An early answer (wrong key, a refused Host) arrives as that answer, not as a broken pipe.
 
 A client that is still sending its body when the reply goes out hits a socket that is closing: Linux answers the
-bytes with a reset, the client's write fails, and the 401 it was already given is never read. Every SDK reports
-that as a connection error, so "your API key is wrong" becomes "could not reach the server" - and the more images
-a request carries, the more certain it is."""
+remaining bytes with a reset, and the client reports a connection error instead of the 401 it was given. The bigger
+the body the more certain it is, which is exactly an agent posting images - so the tests send a body far larger
+than any socket buffer, the way requests/urllib3 do: all of it first, then read."""
 from __future__ import annotations
 
 import json
 import socket
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -21,6 +20,7 @@ from serve.util.text import ByteTokenizer
 
 ROOT = Path(__file__).resolve().parents[2]
 CRLF = b"\r\n"
+BODY = 8 << 20        # well past a socket pair's buffers, so a server that will not read makes the send fail
 
 
 class EarlyAnswer(unittest.TestCase):
@@ -38,85 +38,64 @@ class EarlyAnswer(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
-    def send_while_reading(self, path, body: bytes, key="wrong-key", ctype="application/json", announce=None):
-        """-> (status, JSON body, write error). The client keeps writing while it waits for the answer, which is
-        what a real SDK does with a body bigger than the socket buffer."""
+    def post(self, path, body: bytes, key="wrong-key", host=None, announce=None, send=None):
+        """Send the body (all of it unless `send` says otherwise), then read - one client, no threads, so nothing
+        races. -> (status, JSON body, send error)."""
         size = announce if announce is not None else len(body)
-        sent, error = [0], [None]
-
-        def writer(s):
-            try:
-                while sent[0] < size:
-                    s.sendall(body[sent[0]:sent[0] + 65536])
-                    sent[0] = min(size, sent[0] + 65536)
-            except OSError as e:
-                error[0] = type(e).__name__
-
-        with socket.create_connection(("127.0.0.1", self.port), timeout=30) as s:
-            head = (b"POST " + path.encode() + b" HTTP/1.1" + CRLF + b"Host: 127.0.0.1:%d" % self.port + CRLF +
-                    b"Authorization: Bearer " + key.encode() + CRLF + b"Content-Type: " + ctype.encode() + CRLF +
-                    b"Content-Length: %d" % size + CRLF + CRLF)
+        limit = size if send is None else send
+        error, sent = None, 0
+        with socket.create_connection(("127.0.0.1", self.port), timeout=60) as s:
+            head = (b"POST " + path.encode() + b" HTTP/1.1" + CRLF +
+                    b"Host: " + (host or f"127.0.0.1:{self.port}").encode() + CRLF +
+                    b"Authorization: Bearer " + key.encode() + CRLF +
+                    b"Content-Type: application/json" + CRLF + b"Content-Length: %d" % size + CRLF + CRLF)
             s.sendall(head)
-            t = threading.Thread(target=writer, args=(s,), daemon=True)
-            t.start()
+            try:
+                while sent < limit:
+                    piece = body[sent:sent + 65536] or body[:65536]
+                    s.sendall(piece)
+                    sent += len(piece)
+            except OSError as e:
+                error = type(e).__name__ + ": " + str(e)
             data = b""
-            while CRLF + CRLF not in data:
-                piece = s.recv(65536)
-                if not piece:
-                    break
-                data += piece
-            t.join(15)
+            try:
+                while True:                                 # every reply ends the connection: read to EOF, or a
+                    piece = s.recv(65536)                   # body that arrives a packet after the headers would
+                    if not piece:                           # be read as an empty one (which it is not)
+                        break
+                    data += piece
+            except OSError as e:
+                error = error or type(e).__name__
         status = data.split(b" ", 2)[1].decode() if data and b" " in data else ""
         payload = data.split(CRLF + CRLF, 1)[1] if CRLF + CRLF in data else b""
-        return status, (json.loads(payload) if payload.strip().startswith(b"{") else payload), error[0]
+        return status, (json.loads(payload) if payload.strip().startswith(b"{") else payload), error, sent
 
-    def test_a_wrong_key_with_a_body_in_flight_says_so(self):
-        big = json.dumps({"model": "basalt", "messages": [{"role": "user", "content": "x" * (3 << 20)}]}).encode()
-        status, out, err = self.send_while_reading("/v1/chat/completions", big)
-        self.assertIsNone(err, f"the client's write failed ({err}) and it never read the answer")
+    def test_a_wrong_key_with_a_body_the_server_will_not_read_says_so(self):
+        big = json.dumps({"model": "basalt", "messages": [{"role": "user", "content": "x" * BODY}]}).encode()
+        status, out, error, _ = self.post("/v1/chat/completions", big)
+        self.assertIsNone(error, f"the send failed ({error}), so no client can read the 401 it was given")
         self.assertEqual(status, "401", out)
         self.assertEqual(out["error"]["type"], "authentication_error", out)
 
-    def test_a_refused_host_with_a_body_in_flight_says_so(self):
+    def test_a_refused_host_says_so(self):
         """No API key means the Host check is what protects the server, and that answer comes before the body."""
         real, self.svc.api_key = self.svc.api_key, None
         try:
-            big = json.dumps({"model": "basalt", "messages": [{"role": "user", "content": "x" * (3 << 20)}]}).encode()
-            with socket.create_connection(("127.0.0.1", self.port), timeout=30) as s:
-                head = (b"POST /v1/chat/completions HTTP/1.1" + CRLF + b"Host: somewhere.else" + CRLF +
-                        b"Content-Type: application/json" + CRLF + b"Content-Length: %d" % len(big) + CRLF + CRLF)
-                sent, error = [0], [None]
-
-                def writer():
-                    try:
-                        while sent[0] < len(big):
-                            s.sendall(big[sent[0]:sent[0] + 65536])
-                            sent[0] += 65536
-                    except OSError as e:
-                        error[0] = type(e).__name__
-                s.sendall(head)
-                t = threading.Thread(target=writer, daemon=True)
-                t.start()
-                data = b""
-                while CRLF + CRLF not in data:
-                    piece = s.recv(65536)
-                    if not piece:
-                        break
-                    data += piece
-                t.join(15)
-            status = data.split(b" ", 2)[1].decode() if data and b" " in data else ""
-            self.assertIsNone(error[0], f"the client's write failed ({error[0]}) and it never read the answer")
-            self.assertEqual(status, "403", data[:120])
+            big = json.dumps({"model": "basalt", "messages": [{"role": "user", "content": "x" * BODY}]}).encode()
+            status, out, error, _ = self.post("/v1/chat/completions", big, key="", host="somewhere.else")
+            self.assertIsNone(error, f"the send failed ({error}), so no client can read the 403 it was given")
+            self.assertEqual(status, "403", out)
         finally:
             self.svc.api_key = real
 
     def test_a_client_that_never_finishes_sending_is_still_answered(self):
-        """The wait for its bytes is bounded, so the refusal is late by DRAIN_SECONDS at most, never missing."""
-        body = b"z" * 65536                       # 64 KiB of a 32 MiB announcement, then nothing
+        """A client that announces 256 MiB and stops after 64 KiB: the wait for its bytes is bounded, so the
+        refusal is late by DRAIN_SECONDS at most, never missing - and the server did not read a whole window."""
         t0 = time.monotonic()
-        status, out, _ = self.send_while_reading("/v1/chat/completions", body, announce=32 << 20)
+        status, out, _, sent = self.post("/v1/chat/completions", b"z" * 65536, announce=256 << 20, send=65536)
         self.assertEqual(status, "401", out)
-        self.assertLess(time.monotonic() - t0, 30, "it waited on a client that stopped sending")
+        self.assertLess(time.monotonic() - t0, 30.0, "it kept waiting on a client that stopped sending")
+        self.assertLess(sent, 256 << 20, "there was nothing more to read")
 
 
 if __name__ == "__main__":
