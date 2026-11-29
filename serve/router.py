@@ -140,14 +140,27 @@ class Router:
             turn.state = LEFT
             self.cv.notify_all()
 
-    def stop(self) -> None:
-        """Shutdown: the waiting requests get an error and no swap starts."""
+    def begin_drain(self) -> None:
+        """Stop taking work: what is queued gets an error and no swap starts. A reply that is already running keeps
+        its slot - it is why the drain waits rather than closes."""
         with self.cv:
             self.stopping = True
             for turn in self.queue:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             self.queue.clear()
             self.cv.notify_all()
+
+    def wait_for_drain(self, seconds: float) -> int:
+        """Let the replies that are running finish, up to `seconds`. -> how many were still running after."""
+        deadline = time.monotonic() + seconds
+        with self.cv:
+            while self.running and time.monotonic() < deadline:
+                self.cv.wait(min(0.5, max(0.0, deadline - time.monotonic())))
+            return self.running
+
+    def stop(self) -> None:
+        """Shutdown: the waiting requests get an error and no swap starts."""
+        self.begin_drain()
         for svc in self.services:
             svc.stop()
         self.stop_telemetry()
