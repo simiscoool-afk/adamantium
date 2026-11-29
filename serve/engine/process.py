@@ -534,11 +534,13 @@ class ProcessEngine:
             now = time.monotonic()
             self.failed_starts = [t for t in self.failed_starts if now - t < self.CRASH_LOOP_S]
             if len(self.failed_starts) >= self.CRASH_LOOP_MAX:
-                raise EngineStartError(
+                left = self.CRASH_LOOP_S - (now - self.failed_starts[0])
+                err = EngineStartError(
                     f"the engine ended {len(self.failed_starts)} times in the last {self.CRASH_LOOP_S:.0f} s before it "
-                    f"was ready; it is not started again for "
-                    f"{self.CRASH_LOOP_S - (now - self.failed_starts[0]):.0f} s (free the card's memory, or check the "
+                    f"was ready; it is not started again for {left:.0f} s (free the card's memory, or check the "
                     f"model file)")
+                err.retry_after = max(1, math.ceil(left))     # the client can wait exactly as long as the guard will
+                raise err
             for i in range(tries):
                 # not alive until READY, so no request sees a half-started engine; __init__ clears `ended`
                 self.ended = True
