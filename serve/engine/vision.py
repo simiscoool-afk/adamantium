@@ -324,13 +324,17 @@ class Vision:
 
     def _encv(self, video: Path, out: Path, words: str) -> str:
         """One ENCV round trip with the sidecar: its `OK <groups> ...` or `ERR ...` line."""
-        self.proc.stdin.write(f"ENCV {video} {out} {words}\n".rstrip() + "\n")
-        self.proc.stdin.flush()
         try:
-            return self._readline(VISION_ENCODE_S, "the video could not be read").strip()
+            self.proc.stdin.write(f"ENCV {video} {out} {words}\n".rstrip() + "\n")
+            self.proc.stdin.flush()
+            line = self._readline(VISION_ENCODE_S, "the video could not be read").strip()
         except RuntimeError as e:
             self.stopped = True
             raise ValueError(str(e)) from None
+        except (OSError, ValueError):                   # the pipe is closed, as above
+            self.stopped = True
+            raise ValueError("the video could not be read") from None
+        return line
 
     def _pin(self, key: str, pins: list[str]) -> None:
         self.pinned[key] = self.pinned.get(key, 0) + 1
@@ -369,13 +373,17 @@ class Vision:
 
     def _enc(self, img: Path, out: Path) -> str:
         """One ENC round trip with the sidecar: its `OK <n> ...` or `ERR ...` line."""
-        self.proc.stdin.write(f"ENC {img} {out}\n")
-        self.proc.stdin.flush()
         try:
-            return self._readline(VISION_ENCODE_S, "the image could not be read").strip()
+            self.proc.stdin.write(f"ENC {img} {out}\n")
+            self.proc.stdin.flush()
+            line = self._readline(VISION_ENCODE_S, "the image could not be read").strip()
         except RuntimeError as e:                       # silent: the encoder was ended
             self.stopped = True                         # alive() is False, so the next request starts it again
             raise ValueError(str(e)) from None
+        except (OSError, ValueError):                   # the pipe is closed: the image cannot be encoded either, and
+            self.stopped = True                         # a closed file object raises ValueError, not OSError
+            raise ValueError("the image could not be read") from None
+        return line
 
     def _remember(self, key: str, out: Path, n: int) -> tuple[Path, int, int]:
         size = out.stat().st_size
