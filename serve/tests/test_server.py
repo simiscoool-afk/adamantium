@@ -1026,7 +1026,9 @@ class ClientShapes(unittest.TestCase):
                     self.assertIn("get_weather", self.prompt_text())
 
     def test_vision_temp_image_removed_when_the_pipe_fails(self):
-        # the temporary image goes even when the encoder's pipe raises
+        # the temporary image goes even when the encoder's pipe raises — and the client is told what failed: a bare
+        # OSError here is in no caller's list, so it used to reach handle_error (a traceback, a closed socket, no
+        # response) instead of becoming the answer for an image the server could not encode.
         from serve.engine.vision import Vision
 
         class Gone:
@@ -1036,8 +1038,10 @@ class ClientShapes(unittest.TestCase):
         v = Vision.__new__(Vision)
         v.dir, v.lock, v.cache, v.cache_bytes, v.pinned = Path(tempfile.mkdtemp(prefix="basalt-vision-test-")), threading.Lock(), {}, 0, {}
         v.proc = mock.Mock(stdin=Gone())
-        with self.assertRaises(BrokenPipeError):
+        with self.assertRaises(ValueError) as cm:
             v.encode([b"png"])
+        self.assertEqual(str(cm.exception), "the image could not be read")
+        self.assertTrue(v.stopped, "the sidecar is started again for the next request")
         self.assertEqual(list(v.dir.iterdir()), [])
         v.dir.rmdir()
 

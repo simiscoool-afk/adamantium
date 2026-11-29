@@ -649,9 +649,12 @@ class ProcessEngine:
         """Send a VRAM, SLEEP or WAKE command and read its VRAM line."""
         if not self.alive():
             raise EngineDied("the engine is not running")
-        self.proc.stdin.write(command + "\n")
-        self.proc.stdin.flush()
         what = command.split()[0]
+        try:
+            self.proc.stdin.write(command + "\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):                # died between alive() and the write: the pipe is gone
+            raise EngineDied(f"the engine stopped before the {what} command") from None
         deadline = time.time() + timeout
         while True:
             try:
@@ -779,7 +782,7 @@ class ProcessEngine:
             with self.wlock:
                 self.proc.stdin.write(text + "\n")
                 self.proc.stdin.flush()
-        except (OSError, AttributeError):                # the pipe is gone
+        except (OSError, AttributeError, ValueError):      # the pipe is gone or closed (a closed file object raises
             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
 
     def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None):
@@ -1425,7 +1428,9 @@ class ProcessEngine:
             else:
                 self.proc.stdin.write(f"{head} {','.join(str(int(t)) for t in ids)}\n")
             self.proc.stdin.flush()
-        except OSError:                                  # the pipe is gone: the engine died
+        # The engine being gone is not the request's fault: close() shuts both pipes, and writing to a closed file
+        # object raises ValueError ("I/O operation on closed file"), which callers read as the engine's own refusal.
+        except (OSError, ValueError):
             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
         done = False
         # silence allowance: silence_s plus the first chunk's read time; each PP line resets it to its chunk's time
@@ -1443,7 +1448,7 @@ class ProcessEngine:
                     try:
                         self.proc.stdin.write("STOP\n")
                         self.proc.stdin.flush()
-                    except OSError:
+                    except (OSError, ValueError):         # the pipe is gone or closed: nothing to stop
                         pass
                     soft_sent = True
                 wait = 10.0
@@ -1520,7 +1525,7 @@ class ProcessEngine:
                     try:
                         self.proc.stdin.write("STOP\n")
                         self.proc.stdin.flush()
-                    except OSError:
+                    except (OSError, ValueError):         # the pipe is gone or closed: nothing to stop
                         pass
                 # never wait untimed: this holds the request FIFO. With STOP the whole drain gets the current
                 # allowance; without it the engine runs to max_new, so each line only has to come in time.
