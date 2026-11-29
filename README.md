@@ -5,12 +5,17 @@
 Adamant is a fork of
 [Basalt](https://github.com/jesdga95/basalt), the local inference engine for the
 **Qwen3.8-Flash-Next** mixture-of-experts model, itself based on Strata. It targets NVIDIA Ada
-Lovelace (RTX 40-series, sm_89) and Ampere (RTX 30-series, sm_86) GPUs; the Ampere port builds
-but is not yet validated.
+Lovelace (RTX 40-series, sm_89) and Ampere (RTX 30-series, sm_86) GPUs. The Ada work came from
+the fork this one continues; Ampere is where this fork runs, and its test record — thin, but
+measured — is in [Ada execution and validation](docs/precision/ada.md).
 
 > **Status: early development.** The Ada port builds and passes its Linux test
-> suite on an RTX 4090, but numerical quality and headline performance are still
-> open gates — see [Ada execution and validation](docs/precision/ada.md). The
+> suite on an RTX 4090 — those are [nixcat-dev](https://github.com/nixcat-dev)'s
+> runs, inherited with the Adamant line. This fork has no Ada card, so no Ada
+> number here has been repeated since it was written. What it does run is Ampere:
+> `sm_86` serves the model daily on a 3080 Ti and a 3060. Numerical quality and
+> headline performance are open gates on both — see
+> [Ada execution and validation](docs/precision/ada.md). The
 > performance numbers below are development runs on one card, not the
 > maintainer's headline numbers. Expect breakage; flags, defaults and the pack
 > layout can still change. Linux and Windows platform support is retained as a
@@ -76,6 +81,12 @@ The server listens on 127.0.0.1. Every setting: [configuration](docs/configurati
 
 ## Measured on Ada
 
+Inherited measurements: [nixcat-dev](https://github.com/nixcat-dev) took them on an
+RTX 4090 while building the Adamant port. This fork has no Ada hardware, so they are
+quoted rather than repeated, and nothing here says what today's build does on that
+card. See [Ada execution and validation](docs/precision/ada.md) for what is verified
+and where.
+
 Development measurements, not the maintainer's headline runs: one RTX 4090 at a
 **450 W** power limit, the GSQ-RCO IQ3_S pack converted with `tools/convert`,
 int8 KV, expert cache auto — all experts held in 17.4 GiB of VRAM and 29.4 GiB of
@@ -123,8 +134,10 @@ quant, which is built locally from a GGUF, drafter included
 
 ## Credits
 
-- [Basalt](https://github.com/jesdga95/basalt): the project Adamant forks (MIT).
-- [Strata](https://github.com/Niko1221/Strata): the project Basalt forks (MIT).
+- [Basalt](https://github.com/jesdga95/basalt), by [Jesús Gulfo](https://github.com/jesdga95): the project Adamant forks (MIT). His copyright is the one in [LICENSE](LICENSE), and it stays there.
+- [Strata](https://github.com/Niko1221/Strata), by [Niko1221](https://github.com/Niko1221): the project Basalt forks (MIT).
+- [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this fork continues. The `sm_89` kernels, the Ampere acceptance, and the Ada validation record in [Ada execution and validation](docs/precision/ada.md) — including every RTX 4090 measurement quoted in this README — are theirs.
+- Everyone the history names: `git shortlog -sne` lists 30 authors across 2,822 commits. The commits added by this fork are 74 of those.
 - [Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next): the model. The packs are under the [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE), not Basalt's MIT license.
 - [unsloth](https://huggingface.co/unsloth): the UD and Q8_0 GGUFs the packs are built from.
 - IST Austria DAS Lab: the GSQ-RCO quants; please cite [GSQ](https://arxiv.org/abs/2604.18556) and [RCO](https://arxiv.org/abs/2605.00649).

@@ -6,6 +6,17 @@ Adamant 的 Ada 实现尚处于开发早期。Linux sm_89 Release 构建已在 C
 和警告视为错误的条件下编译通过。运行时验证尚不完备；能编译并不能确立数值正确性。
 [qwen38-flash-next.md](qwen38-flash-next.md) 及与其并列的页面中的上游测量结果不是 Adamant 的结果。
 
+**这些实测是谁做的。** 本页所有关于 `sm_89` 的内容——构建、通过的 parity 与竞态检查、
+README 引用的 RTX 4090 数字——都出自 [nixcat-dev](https://github.com/nixcat-dev)，写于他们
+构建该移植之时。延续这条线的本分支并不拥有 Ada 显卡：它每天在 RTX 3080 Ti 与 3060 上运行
+`sm_86`，并且此后没有复现过任何 Ada 实测。因此本页任何写着某项检查"在 sm_89 上通过"的句子，
+都应当读作别人在一块本项目已无法触及的卡上、针对写下它的那次提交的代码所做的运行——而不是
+对照今天的构建验证过的结论。
+
+CI 也兜不住这些。工作流在 Linux 与 Windows 上以警告视为错误编译 `86;89`，所以破坏 Ada 的构建
+会显式失败；但测试步骤是 `ctest -L cpu`，而标记为 `gpu` 的那 104 项测试从未在 CI 中于任何一种
+架构上运行过，因为没有带显卡的 runner。
+
 ## Ampere（sm_86）
 
 `include/basalt/cuda_target.hpp` 在 8.9 之外接受 compute capability 8.6；`CMAKE_CUDA_ARCHITECTURES`
@@ -20,6 +31,28 @@ Ampere 尚未经过验证。sm_86 构建可以编译；Ampere 硬件上仍未完
 - `cp.async` copy 路径的 memcheck。
 - 依 SM 数量设门槛的快速路径及其在更小卡上的回退。
 - 8 GB 级卡的性能与默认调优。
+
+### 测试套件在 sm_86 上的首次运行
+
+本 fork 从未在自己的硬件上运行过引擎测试套件，因为 CI 没有 GPU：它的测试步骤是
+`ctest -L cpu`，于是标记为 `gpu` 的 104 项测试在两种架构上都不曾运行。首次在这台 Ampere
+机器上完整运行——一块 RTX 3080 Ti 加一块 3060，生产服务占着两张卡的大部分显存（约剩 1 GiB）——
+**187 项中 175 项通过**。
+
+十二项失败里有十一项是卡不够用：九项在 `cudaMalloc` 处报 `out of memory`，而
+`gdn_head_split_parity` 单独重跑时通过。
+
+有一项不能用显存解释，仍然是未决的。`prefill_hc_up_mix_test` 在两张卡上以完全相同的方式失败，
+报 `prefill gemm: cublasGemmEx: cuBLAS status 7`，用时五秒，而它自己申请的张量只有几十兆。
+status 7 是 cuBLAS 对非法参数或空指针的回应——而该测试的 `cudaMalloc` 并未检查返回值，所以一次
+失败的分配会以空指针进入 GEMM，看起来正是这副样子。到底是哪一种，需要独占一张卡再跑一次才能定；
+在此之前，它既不能当作 kernel 缺陷的证据，也不能算已被排除。那些未检查的 `cudaMalloc` 本身值得
+单独修掉：在显存吃紧的卡上，它把一个内存问题伪装成 cuBLAS 错误，而下一个跑套件的人会读成 kernel
+坏了。
+
+因此上面清单的第一条已部分有了答案——175 项检查在 sm_86 上通过——其余各条仍未触碰：没有针对
+BF16 参考的 PPL/KLD 运行，没有 memcheck，也没有按 SM 数量的快速路径遍历。本页 Ada 一侧的内容，
+在这里一项都没有运行过。
 
 ## 执行改动
 
