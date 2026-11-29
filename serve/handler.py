@@ -36,6 +36,8 @@ from serve.util.text import stop_strings
 
 
 CONTROL_BODY_MAX = 64 << 10                 # the unused body of /load and /unload
+DRAIN_SECONDS = 5.0                         # what an early answer waits per read for a client that announced a
+                                            # body and then stopped sending it
 STREAM_WRITE_TIMEOUT_S = 60.0               # a stream write stuck with no progress this long is OSError: the client
                                             # stopped reading; the request is cancelled (0: wait forever)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
@@ -115,7 +117,7 @@ def make_handler(target: Service | Router):
             print(f"[server] error: refused Host {host!r} from {self.client_address[0]} "
                   f"(--api-key KEY, or --allowed-host)",
                   flush=True)
-            self._json(403, {"error": {"type": "forbidden", "message":
+            self._refusal(403, {"error": {"type": "forbidden", "message":
                              f"Host {host!r} is not allowed (DNS rebinding protection). Reaching the server under this "
                              f"name on purpose? Start the server with --allowed-host NAME, "
                              f"or with --api-key KEY, which turns this check off"}})
@@ -186,12 +188,12 @@ def make_handler(target: Service | Router):
                                   [*svc.trusted_origins, *svc.cors_origins]):
                 print(f"[server] error: refused a request from web page {origin!r} "
                       f"(--api-key KEY, --allowed-host, --cors-origin)", flush=True)
-                self._json(403, {"error": {"type": "forbidden", "message":
+                self._refusal(403, {"error": {"type": "forbidden", "message":
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
             if not self.headers.get("Content-Type", "").startswith("application/json"):
-                self._json(415, {"error": {"message": "send application/json"}})
+                self._refusal(415, {"error": {"message": "send application/json"}})
                 return True
             return False
 
@@ -310,7 +312,7 @@ def make_handler(target: Service | Router):
             given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
             if key_matches(given, svc.api_key):
                 return True
-            self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
+            self._refusal(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
             return False
 
         def do_GET(self):
@@ -591,6 +593,44 @@ def make_handler(target: Service | Router):
                                "capabilities": list(CAPABILITIES) + (["video"] if svc.video_on() else [])}
             self._json(200, props)
 
+        def _drain_body(self) -> None:
+            """Read what the client is still sending and keep none of it. An answer written while its body is in
+            flight makes the client's next bytes hit a closing socket, and Linux answers them with a reset: the
+            client reports a connection error and never sees the 401 it was given. An announced body over the
+            server's limit is not worth reading (that answer closes the connection anyway), and one that stops
+            arriving is waited for no longer than DRAIN_SECONDS per read."""
+            chunked = self._chunked()
+            if not chunked:
+                try:
+                    left = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    return
+                if not 0 < left <= svc.max_payload:
+                    return
+            timeout = self.connection.gettimeout()
+            try:
+                self.connection.settimeout(DRAIN_SECONDS)
+                if chunked:
+                    try:
+                        self._read_chunked(svc.max_payload, keep=False)
+                    except (BadBody, OSError, ValueError):
+                        pass                       # a body we are refusing anyway: its shape is not the story
+                else:
+                    while left > 0:
+                        got = self.rfile.read(min(left, 1 << 16))
+                        if not got:
+                            break
+                        left -= len(got)
+            except OSError:
+                pass                               # it stopped sending or went away: the answer stands regardless
+            finally:
+                self.connection.settimeout(timeout)
+
+        def _refusal(self, status: int, body: dict) -> None:
+            """An answer that comes before the request body was read: let the client finish sending it first."""
+            self._drain_body()
+            self._json(status, body)
+
         def _control_body(self) -> bool:
             """Read the unused body before replying so the client sees no TCP reset."""
             chunked = self._chunked()
@@ -626,13 +666,13 @@ def make_handler(target: Service | Router):
         def _own_page(self, what) -> bool:
             """Require a JSON body and no foreign Origin, so another site's page cannot control the model."""
             if not self.headers.get("Content-Type", "").startswith("application/json"):
-                self._json(415, {"error": {"message": "send application/json"}})
+                self._refusal(415, {"error": {"message": "send application/json"}})
                 return False
             # Origin must be this server's address or a trusted origin; proxy-added headers prove nothing
             origin = (self.headers.get("Origin") or "").rstrip("/")
             if origin and origin.split("://", 1)[-1] != self.headers.get("Host", "") and \
                     origin not in svc.trusted_origins:
-                self._json(403, {"error": {"message": f"{what} only from the server's own page"}})
+                self._refusal(403, {"error": {"message": f"{what} only from the server's own page"}})
                 return False
             return True
 
