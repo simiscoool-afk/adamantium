@@ -248,6 +248,8 @@ class ProcessEngine:
             self.loading, self.load_status = False, {}
         self.ready_watch = False       # the READY wait is running: the narrator's lines may extend it
         self.ready_deadline = self.ready_ceiling = 0.0
+        if "failed_starts" not in self.__dict__:         # ... and so does the memory of the starts that died
+            self.failed_starts: list[float] = []
         self.asleep = False              # its GPU state suspended by the driver (sleep/wake)
         self.restore_s = 0.0             # the driver's part of the last wake
         self.max_context = int(flag_value(args, "--max-context") or 0)   # the engine's own at READY
@@ -515,6 +517,12 @@ class ProcessEngine:
         self.unloaded = True
 
     RESTART_RETRY_S = 15.0   # between restart() tries, for VRAM to be released
+    # A model that will not come up is retried by every request that arrives, and each try spends a slot and a whole
+    # load. After this many starts that ended before READY inside the window, restart() refuses until the oldest of
+    # them ages out - so the GPU works on the models that do run, and the operator gets one clear line instead of a
+    # machine that has been re-reading the same pack for an hour.
+    CRASH_LOOP_MAX = 3
+    CRASH_LOOP_S = 600.0
 
     def restart(self, tries: int = 3):
         """Start the engine again after it died; a start that exits before READY is retried."""
@@ -523,6 +531,14 @@ class ProcessEngine:
         self.loading, self.load_status = True, {}
         try:
             self.close()
+            now = time.monotonic()
+            self.failed_starts = [t for t in self.failed_starts if now - t < self.CRASH_LOOP_S]
+            if len(self.failed_starts) >= self.CRASH_LOOP_MAX:
+                raise EngineStartError(
+                    f"the engine ended {len(self.failed_starts)} times in the last {self.CRASH_LOOP_S:.0f} s before it "
+                    f"was ready; it is not started again for "
+                    f"{self.CRASH_LOOP_S - (now - self.failed_starts[0]):.0f} s (free the card's memory, or check the "
+                    f"model file)")
             for i in range(tries):
                 # not alive until READY, so no request sees a half-started engine; __init__ clears `ended`
                 self.ended = True
@@ -530,6 +546,7 @@ class ProcessEngine:
                     self.__init__(*self.spawn)
                     break
                 except EngineStartError as e:
+                    self.failed_starts.append(time.monotonic())      # this try is one of the counted deaths
                     if self.proc is None:               # the program could not be started: a retry cannot help
                         raise
                     try:
@@ -551,6 +568,7 @@ class ProcessEngine:
             with self.slot_cv:                   # wake the requests that waited through the restart
                 self.slot_cv.notify_all()
         self.info = {**info, **self.info}
+        self.failed_starts = []                  # it is up: the earlier deaths are no evidence of anything
 
     def _parse_done(self, line):
         f = line.split()

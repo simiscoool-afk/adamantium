@@ -131,3 +131,7 @@ CPU 上解码，像素完全相同。`dynamic` 模式下，没有回复在运行
 NVFP4 pack、`dynamic`、400 W + 180 W、冷启动、从请求到第一个 token 的时间（由上游在 Blackwell 上测得；本分叉不构建 NVFP4 pack，
 Ada 上的实测仍未完成）：30 秒 1280x720 的片段（8,202 个 prompt token）2.7 秒；一分钟 3840x2160 的 HEVC 5.2 秒（解码 2.6 秒、
 编码 0.3 秒、读取 prompt 1.9 秒）；1920x1080 的 H.264 为 4.3 秒。同一段 30 秒视频上的下一个问题：0.4 秒。
+
+## 无需生成的分词
+
+`POST /tokenize` 针对 `{"content": "..."}` 返回该模型的 token id；`POST /detokenize` 针对 `{"tokens": [1, 2, 3]}` 返回对应文本——即通过 HTTP 使用分词器，不向推理引擎发出请求。特殊 token 文本（`<|im_start|>`）默认按其单个 token 解析；若发送 `"parse_special": false`，同样的文本将按字节处理。两者默认处理页面当前显示的模型，也可用 `"model"` 指定。词表之外的 token id，或不符合要求的请求体（`content` 不是字符串、`tokens` 不是 id 列表）都会得到指明字段的 `400`。若要统计整段对话提示的长度而非单个字符串，请使用 `POST /v1/messages/count_tokens`，它会先渲染模板。

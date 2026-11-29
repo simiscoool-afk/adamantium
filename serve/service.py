@@ -272,7 +272,13 @@ class Service:
             raise EngineDied("the server is stopping")
         if getattr(self.engine, "asleep", False) is True:
             self._wake()
-        if self.loaded() and not self._vision_down():
+        if self.loaded():
+            # A model that is up says nothing about the encoder: a GPU encoder that died on its own starts again here,
+            # ahead of the load-only work below. Its command belongs to a load, and the free-VRAM gate would blame
+            # this very model for the memory its own weights are holding.
+            if self._vision_down():
+                print("[server] restarting the vision encoder", flush=True)
+                self.vision.restart()
             return
         if self.before_load:
             cmd = self.before_load
