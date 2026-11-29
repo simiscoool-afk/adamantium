@@ -139,7 +139,7 @@ bin/basalt serve MODEL.basalt [--python PY] [options]
 
 | 设置 | 位置 | 类型、取值 | 默认值 | 作用 |
 | --- | --- | --- | --- | --- |
-| `spec` | engine | 整数 | 8（MTP），否则 0 | 至多 N 个 token 的校验窗口。`0` 或 `1` 关闭。 |
+| `spec` | engine | 整数 | 8（MTP），否则 0 | MTP 的草稿窗口（token 数）。`0` 或 `1` 关闭投机。默认开启的 prompt lookup 最多可将校验窗口加宽 2 个 token，至多 8，因此运行中的引擎会报告 `spec=N+2`、`mtp_max=N`：那是它实际运行的窗口，而非所设的数值。 |
 | `suffix-draft` | engine | token | 3（`0` 表示只做 MTP） | 仅 Flash-Next。提示词查重：用至少 N 个 token 的更早重复填充窗口。 |
 | `mtp-max-t` | engine | 整数 | 0（= `spec`） | 仅 Flash-Next。限制 MTP 自身的窗口。 |
 | `mtp-window` | engine | cell | 32768（`0` 表示全部） | 仅 Flash-Next。drafter 只看最后 N 个 cell。 |
