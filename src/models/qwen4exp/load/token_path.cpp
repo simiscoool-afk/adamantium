@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/version.hpp"
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {

@@ -3,6 +3,7 @@
 
 #include "decode_loop.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/version.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/program/conv_cache.hpp"

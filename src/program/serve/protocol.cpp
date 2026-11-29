@@ -1,5 +1,6 @@
 // src/program/serve/protocol.cpp - protocol operations for the persistent engine.
 #include "basalt/protocol.hpp"
+#include "basalt/version.hpp"
 #include "state.hpp"
 
 namespace basalt::program::serve {

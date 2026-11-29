@@ -33,12 +33,10 @@
 #include "basalt/program/engine_session.hpp"
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/options.hpp"
+#include "basalt/version.hpp"
 
 #include <errno.h>
 
-#ifndef BASALT_VERSION
-#define BASALT_VERSION "unknown"
-#endif
 #ifndef BASALT_BENCH_ENGINE
 #define BASALT_BENCH_ENGINE ""
 #endif
