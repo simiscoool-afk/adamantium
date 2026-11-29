@@ -46,6 +46,8 @@ from serve.util.text import ByteTokenizer  # noqa: E402
 
 
 SWAP_START_TRIES = 2      # a swap's load: a second try for VRAM still being released, not a third for clients to wait on
+# what ends the server the same way Ctrl+C does; SIGHUP has no Windows spelling, so it is added where it exists
+STOP_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
 
 
 def fail(msg: str) -> None:
@@ -390,6 +392,35 @@ def main() -> int:
     httpd = serve(router, host=a.host, port=a.port)
     here = "127.0.0.1" if a.host in ("0.0.0.0", "", "::") else a.host
 
+    # A stop takes Ctrl+C's path (QUIT to the engine) so that nothing orphans it, and the handlers go in before the
+    # first load is asked for: one that lands while weights are being read would otherwise die where it stands and
+    # leave the engine running with the cards. SIGHUP is the same stop - a dropped terminal ends the server too.
+    def on_stop(signum, frame):
+        for s in STOP_SIGNALS:
+            try:
+                signal.signal(s, signal.SIG_IGN)      # one stop: a later one must not cut the engine's QUIT short
+            except (ValueError, OSError, AttributeError):
+                pass
+        raise KeyboardInterrupt
+    for s in STOP_SIGNALS:
+        try:
+            signal.signal(s, on_stop)
+        except (ValueError, OSError, AttributeError):   # not the main thread
+            pass
+
+    def shutdown():
+        """Everything the wait loop's stop path closes, from whichever point the stop arrived."""
+        closers = [router.stop, httpd.shutdown]
+        for s in services:
+            closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
+        for close in filter(None, closers):
+            try:
+                close()
+            except KeyboardInterrupt:                 # second Ctrl+C: do not wait for the engine
+                for s in services:
+                    if getattr(s.engine, "proc", None):
+                        s.engine.proc.kill()
+
     def announcer(s: Service, m):
         first_load, said_video = [True], [False]
 
@@ -434,24 +465,16 @@ def main() -> int:
             print(tagged("network", f"port={a.port}"), flush=True)
         if exposed_without_key(a.host, svc.api_key):
             print(tagged("warning", "no api key, open to the network (--api-key KEY)"), flush=True)
-    if not a.mock_engine and not a.lazy:
-        if multi:
-            router.preload(svc)                         # the first entry; a failed load leaves the others servable
-        else:
-            svc.start_load()                            # the page and the API are up; requests wait for the load
-    if a.open:
-        open_when_ready(svc, f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}/",
-                        now=bool(a.mock_engine or a.lazy))
-    # SIGTERM takes Ctrl+C's path (QUIT to the engine) so a container stop does not orphan it
-    def on_sigterm(signum, frame):
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # one stop: a later TERM must not cut the engine's QUIT short
-        raise KeyboardInterrupt
-    try:
-        signal.signal(signal.SIGTERM, on_sigterm)
-    except (ValueError, OSError, AttributeError):         # not the main thread
-        pass
     rc = 0
     try:
+        if not a.mock_engine and not a.lazy:
+            if multi:
+                router.preload(svc)                     # the first entry; a failed load leaves the others servable
+            else:
+                svc.start_load()                        # the page and the API are up; requests wait for the load
+        if a.open:
+            open_when_ready(svc, f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}/",
+                            now=bool(a.mock_engine or a.lazy))
         while True:
             time.sleep(1)                               # a timed wait keeps Ctrl+C deliverable
             if svc.boot_error is not None:              # the start-up load failed: requests waiting on it get the error
@@ -461,16 +484,7 @@ def main() -> int:
     except KeyboardInterrupt:
         if not rc:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
-        closers = [router.stop, httpd.shutdown]
-        for s in services:
-            closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
-        for close in filter(None, closers):
-            try:
-                close()
-            except KeyboardInterrupt:                   # second Ctrl+C: do not wait for the engine
-                for s in services:
-                    if getattr(s.engine, "proc", None):
-                        s.engine.proc.kill()
+        shutdown()
         print("[server] stopped", flush=True)
     return rc
 
