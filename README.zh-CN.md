@@ -2,9 +2,9 @@
 
 [English](README.md)
 
-Adamant 是 [Basalt](https://github.com/jesdga95/basalt) 的分支；Basalt 是 **Qwen3.8-Flash-Next** 混合专家模型的本地推理引擎，其本身基于 Strata。Adamant 面向 NVIDIA Ada Lovelace（RTX 40 系列，sm_89）与 Ampere（RTX 30 系列，sm_86）GPU；Ampere 移植可构建，但尚未经过验证。
+Adamant 是 [Basalt](https://github.com/jesdga95/basalt) 的分支；Basalt 是 **Qwen3.8-Flash-Next** 混合专家模型的本地推理引擎，其本身基于 Strata。Adamant 面向 NVIDIA Ada Lovelace（RTX 40 系列，sm_89）与 Ampere（RTX 30 系列，sm_86）GPU。Ada 一侧的工作出自本分支所延续的那个 fork；Ampere 才是本分支实际运行的地方，它的测试记录（尚薄，但确是实测所得）见 [Ada 平台的执行与验证](docs/zh/precision/ada.md)。
 
-> **状态：早期开发阶段。** Ada 移植可以构建，并在一块 RTX 4090 上通过其 Linux 测试套件，但数值质量和整体性能仍是未关闭的关口——见 [Ada 平台的执行与验证](docs/zh/precision/ada.md)。下面的性能数字是在一块卡上的开发性测试，不是维护者的官方基准数字。可能出现故障；标志、默认值和 pack 布局仍可能变化。保留 Linux 和 Windows 平台支持是一项移植要求。
+> **状态：早期开发阶段。** Ada 移植可以构建，并在一块 RTX 4090 上通过其 Linux 测试套件——那是 [nixcat-dev](https://github.com/nixcat-dev) 的实测，随 Adamant 这条线一并继承过来。本分支没有 Ada 显卡，所以这些数字自写下之后未曾复现。本分支真正运行的是 Ampere：`sm_86` 每天在一块 3080 Ti 加一块 3060 上提供模型服务。数值质量与整体性能在两者上都仍是未关闭的关口——见 [Ada 平台的执行与验证](docs/zh/precision/ada.md)。下面的性能数字是在一块卡上的开发性测试，不是维护者的官方基准数字。可能出现故障；标志、默认值和 pack 布局仍可能变化。保留 Linux 和 Windows 平台支持是一项移植要求。
 
 放不进 VRAM 的专家驻留在系统 RAM 中，并且可以可选地使用第二块 GPU 作为对等专家层。
 一台工作站就能运行大型 MoE 模型，对外提供 OpenAI 和 Anthropic 兼容的 API。
@@ -58,6 +58,8 @@ bin/basalt serve --config basalt_config.json
 
 ## Ada 上的实测
 
+继承而来的实测：这些由 [nixcat-dev](https://github.com/nixcat-dev) 在构建 Adamant 移植时于一块 RTX 4090 上取得。本分支没有 Ada 硬件，因此这里只是引用而非复现，也没有任何内容说明当前的构建在那块卡上表现如何。哪些算已验证、又是在什么硬件上验证的，见 [Ada 平台的执行与验证](docs/zh/precision/ada.md)。
+
 开发性测试，不是维护者的官方基准：一块功耗限制设为 **450 W** 的 RTX 4090，用 `tools/convert` 转换的 GSQ-RCO IQ3_S pack，int8 KV，expert cache auto——全部专家驻留在 17.4 GiB VRAM 和 29.4 GiB 页锁定 RAM 中，均不读自 SSD。
 
 一项跨三个 fixture、两种提示词长度的 Adamant 对 Strata 实测开发对比记录在[对比报告](docs/zh/benchmarks/strata-comparison.md)中。
@@ -92,8 +94,10 @@ bin/basalt serve --config basalt_config.json
 
 ## 致谢
 
-- [Basalt](https://github.com/jesdga95/basalt)：Adamant 从中 fork 出来的项目（MIT）。
-- [Strata](https://github.com/Niko1221/Strata)：Basalt 从中 fork 出来的项目（MIT）。
+- [Basalt](https://github.com/jesdga95/basalt)，作者 [Jesús Gulfo](https://github.com/jesdga95)：Adamant 从中 fork 出来的项目（MIT）。[LICENSE](LICENSE) 中保留的正是他的版权声明，并且继续保留。
+- [Strata](https://github.com/Niko1221/Strata)，作者 [Niko1221](https://github.com/Niko1221)：Basalt 从中 fork 出来的项目（MIT）。
+- [Adamant](https://github.com/nixcat-dev/adamant)，作者 [nixcat-dev](https://github.com/nixcat-dev)：本分支所延续的 Ada 移植。`sm_89` 的 kernel、对 Ampere 的接受，以及 [Ada 平台的执行与验证](docs/zh/precision/ada.md) 中的 Ada 验证记录——包括本 README 引用的每一项 RTX 4090 实测——都出自他们。
+- 历史记录中的每一个人：`git shortlog -sne` 列出 2,822 次提交中的 30 位作者，本分支新增的是其中 74 次。
 - [Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)：模型本身。pack 依据 [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE) 发布，而非 Basalt 的 MIT 许可证。
 - [unsloth](https://huggingface.co/unsloth)：pack 构建所基于的 UD 和 Q8_0 GGUF。
 - IST Austria DAS Lab：GSQ-RCO 量化；请引用 [GSQ](https://arxiv.org/abs/2604.18556) 和 [RCO](https://arxiv.org/abs/2605.00649)。

@@ -7,6 +7,20 @@ passes with CUDA 13.0.88, GCC 14.3.1, and warnings as errors. Runtime validation
 is incomplete; compilation does not establish numerical correctness. Upstream
 measurements in [qwen38-flash-next.md](qwen38-flash-next.md) and the pages beside it are not Adamant results.
 
+**Whose runs these are.** Everything on this page about `sm_89` — the build, the parity
+and race checks that pass, the RTX 4090 numbers the README quotes — is
+[nixcat-dev](https://github.com/nixcat-dev)'s, written while they built the port. The fork
+that continues it owns no Ada card: it runs `sm_86` daily on an RTX 3080 Ti and a 3060, and
+it has not repeated an Ada measurement since. So where a sentence here says a check "passes
+on sm_89", read it as someone else's run, on hardware this project can no longer reach,
+recorded against the code of the commit that quoted it — not as something verified against
+today's build.
+
+CI is not a backstop for any of it. The workflows compile `86;89` with warnings as errors on
+Linux and Windows, so a build that breaks Ada fails loudly; but the test step is
+`ctest -L cpu`, and the 104 tests labelled `gpu` have never run in CI on either
+architecture, because no runner has a card.
+
 ## Ampere (sm_86)
 
 `include/basalt/cuda_target.hpp` accepts compute capability 8.6 alongside 8.9;
@@ -22,6 +36,30 @@ Ampere is not yet validated. The sm_86 build compiles; still open on Ampere hard
 - Memcheck of the `cp.async` copy paths.
 - Fast paths gated on SM count and their fallback on smaller cards.
 - Performance and default tuning for 8 GB-class cards.
+
+### The suite on sm_86, first run
+
+The engine's test suite had never been run on this fork's hardware, because CI has no
+GPU: its test step is `ctest -L cpu`, which leaves the 104 `gpu`-labelled tests unrun on
+either architecture. A first full run on the Ampere box — an RTX 3080 Ti and a 3060, with
+the production server holding most of both cards (~1 GiB free) — **passed 175 of 187**.
+
+Eleven of the twelve failures are the card being full: nine report `out of memory` at
+`cudaMalloc`, and `gdn_head_split_parity` passes when repeated on its own.
+
+One is not explained by memory and stays open. `prefill_hc_up_mix_test` fails with
+`prefill gemm: cublasGemmEx: cuBLAS status 7` identically on both cards, in five seconds,
+while the tensors it allocates come to tens of megabytes. Status 7 is what cuBLAS answers
+to a bad parameter or a null pointer — and the test's `cudaMalloc` calls are unchecked, so
+a starved allocation would reach the GEMM as a null pointer and look exactly like this.
+Which of the two it is needs a run with a card to itself; until then it is not evidence of
+a kernel defect, and it is not cleared either. That unchecked `cudaMalloc` is worth fixing
+on its own: on a full card it turns a memory problem into a cuBLAS error, which reads as a
+broken kernel to whoever runs the suite next.
+
+So the first bullet above is partly answered — 175 checks pass on sm_86 — and the rest of
+the list is untouched: no PPL/KLD run against the BF16 reference, no memcheck, no
+SM-count fast-path sweep. Nothing on this page's Ada side has been run here at all.
 
 ## Execution changes
 
