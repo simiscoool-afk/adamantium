@@ -1,6 +1,6 @@
-# Contributing to Adamant
+# Contributing to Adamantium
 
-Adamant targets Qwen3.8-Flash-Next on NVIDIA Ada GPUs, with Ampere (sm_86) accepted in scope. Ada support is under development; the inherited Blackwell implementation is not evidence of Ada correctness or performance. The [parity, quality and benchmark rules](#what-every-change-must-include) below define what a change needs, and [Ada execution and validation](docs/precision/ada.md) records the paths still to be measured.
+Adamantium targets Qwen3.8-Flash-Next on NVIDIA Ada GPUs, with Ampere (sm_86) accepted in scope. Ada support is under development; the inherited Blackwell implementation is not evidence of Ada correctness or performance. The [parity, quality and benchmark rules](#what-every-change-must-include) below define what a change needs, and [Ada execution and validation](docs/precision/ada.md) records the paths still to be measured.
 
 ## Scope
 
@@ -51,7 +51,7 @@ Adamant targets Qwen3.8-Flash-Next on NVIDIA Ada GPUs, with Ampere (sm_86) accep
 - Ported or adapted work keeps its original authors as `Co-Authored-By` lines.
 - Never amend or force-push shared branches; add new commits.
 - No notes, scratch files or generated reports in the repo.
-- Docs: no file over 300 lines; split a longer topic into a folder of files; keep docs short, stateless and free of duplication. Web UI text uses proper casing ("Adamant") and no em dashes.
+- Docs: no file over 300 lines; split a longer topic into a folder of files; keep docs short, stateless and free of duplication. Web UI text uses proper casing ("Adamantium") and no em dashes.
 - Docs are written in English, and only in English: this fork deleted the Simplified Chinese mirrors it inherited, so a new or changed page asks for no counterpart edit.
 - A PR description lists: what changed, the parity results, the microbench and `basalt-bench` before/after (with the power limit), and the quality-check result.
 

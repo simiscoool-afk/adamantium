@@ -1,9 +1,9 @@
 # Ada execution and validation
 
-Adamant's Ada implementation is in early development. The Linux sm_89 Release build
+Adamantium's Ada implementation is in early development. The Linux sm_89 Release build
 passes with CUDA 13.0.88, GCC 14.3.1, and warnings as errors. Runtime validation
 is incomplete; compilation does not establish numerical correctness. Upstream
-measurements in [qwen38-flash-next.md](qwen38-flash-next.md) and the pages beside it are not Adamant results.
+measurements in [qwen38-flash-next.md](qwen38-flash-next.md) and the pages beside it are not Adamantium results.
 
 **Whose runs these are.** Everything on this page about `sm_89` — the build, the parity
 and race checks that pass, the RTX 4090 numbers the README quotes — is
@@ -61,7 +61,7 @@ SM-count fast-path sweep. Nothing on this page's Ada side has been run here at a
 
 ## Execution changes
 
-| Operation | Adamant implementation | Numerical consequence requiring validation |
+| Operation | Adamantium implementation | Numerical consequence requiring validation |
 |---|---|---|
 | MMQ prompt experts | Existing integer MMA tiles, without programmatic dependent launch; all configured formats retained | No arithmetic or tile-selection changes intended. Cross-device equality is not assumed. |
 | NVFP4 prompt experts | Integer MMQ at all prompt sizes, not native FP4 tensor instructions | Activations use MMQ's q8_1 rounding instead of E2M1/UE4M3 rounding for long prompts. This changes numerics relative to upstream's native FP4 path. Weight bytes remain in the same format. |

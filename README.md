@@ -1,6 +1,6 @@
-# Adamant
+# Adamantium
 
-Adamant is a fork of
+Adamantium is a fork of
 [Basalt](https://github.com/jesdga95/basalt), the local inference engine for the
 **Qwen3.8-Flash-Next** mixture-of-experts model, itself based on Strata. It targets NVIDIA Ada
 Lovelace (RTX 40-series, sm_89) and Ampere (RTX 30-series, sm_86) GPUs. The Ada work came from
@@ -37,7 +37,7 @@ A large MoE model runs on one workstation, behind an OpenAI- and Anthropic-compa
 ## Quick start
 
 ```sh
-git clone <adamant remote> && cd adamant
+git clone <adamantium remote> && cd adamantium
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j                  # bin/basalt, bin/basalt-bench, bin/basalt-probe, bin/basalt-vision
 pip install -r requirements.txt
@@ -54,9 +54,11 @@ accepts `86`, `89` or `86;89`, and anything else is refused. The toolchain and t
 used for the results below are in [Ada execution and validation](docs/precision/ada.md), which
 also lists what is still open on Ampere.
 
-The binary and file-format names stay `basalt` and `.basalt`: the packs are the
-same files Basalt reads, so a fork that renamed them would break every existing
-model. Adamant is the project name, not a new format.
+The binary and file-format names stay `basalt` and `.basalt`, and so does everything built on
+them: `basalt_config.json`, the command-line flags, the `basalt_*` metric names on `/metrics`, and
+`basalt.version` in `/props`. The packs are the same files Basalt reads. Those names are interfaces,
+not branding — packs already on disk, scripts already written and dashboards already graphed would
+all break for a rename nobody asked for. Adamantium is the project, not a new format.
 
 Put your settings in `basalt_config.json`: the `models` list names the packs, and each entry's own `gpu` and `kv` win over the
 top-level `engine` block ([models and the router](docs/configuration/models.md)):
@@ -90,7 +92,10 @@ Development measurements, not the maintainer's headline runs: one RTX 4090 at a
 int8 KV, expert cache auto — all experts held in 17.4 GiB of VRAM and 29.4 GiB of
 page-locked RAM, none read from the SSD.
 
-A measured Adamant-versus-Strata development comparison across three fixtures
+A measured comparison against Strata across three fixtures and two prompt lengths is documented in
+[the comparison report](docs/benchmarks/strata-comparison.md). It was taken by
+[nixcat-dev](https://github.com/nixcat-dev) under the previous name, and both that page and its results file keep the
+name the build ran under: relabelling a measurement is how a result stops being evidence.
 and two prompt lengths is documented in [the comparison report](docs/benchmarks/strata-comparison.md).
 
 `basalt-bench` fixtures, MTP drafter off → on: conv 115 → 190, struct 116 → 372,
@@ -132,10 +137,18 @@ quant, which is built locally from a GGUF, drafter included
 
 ## Credits
 
-- [Basalt](https://github.com/jesdga95/basalt), by [Jesús Gulfo](https://github.com/jesdga95): the project Adamant forks (MIT). His copyright is the one in [LICENSE](LICENSE), and it stays there.
+- [Basalt](https://github.com/jesdga95/basalt), by [Jesús Gulfo](https://github.com/jesdga95): the engine this is
+  forked from (MIT). His copyright is the one in [LICENSE](LICENSE); this fork adds to it, it does not replace it.
 - [Strata](https://github.com/Niko1221/Strata), by [Niko1221](https://github.com/Niko1221): the project Basalt forks (MIT).
-- [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this fork continues. The `sm_89` kernels, the Ampere acceptance, and the Ada validation record in [Ada execution and validation](docs/precision/ada.md) — including every RTX 4090 measurement quoted in this README — are theirs.
-- Everyone the history names: `git shortlog -sne` lists 30 authors across 2,822 commits. The commits added by this fork are 74 of those.
+- [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this project continues, and where the `sm_89` work comes from. Adamantium is its successor under a new name, not a replacement of its authorship.
+- Everyone the history names. At `main` on 2026-11-30: **2,834 commits by 162 authors** (173 name-and-email
+  identities), of which 174 are this line's own — 82 nixcat-dev, 62 simiscoool-afk, 24 `adamantium`, 5
+  `adamantium-port`, 1 vermont05. Reproduce it with `git shortlog -sne` and
+  `git rev-list --count main ^basalt/main`; those numbers are what the commands printed on that date, not a
+  figure to keep in sync by hand.
+  Every upstream commit is still here under the author who wrote it, and merge commits are kept rather than
+  squashed away. GitHub's contributor strip beside this README is generated from that history; nothing here
+  rewrites or drops it, because a fork's first debt is to the commits it was built on.
 - [Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next): the model. The packs are under the [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE), not Basalt's MIT license.
 - [unsloth](https://huggingface.co/unsloth): the UD and Q8_0 GGUFs the packs are built from.
 - IST Austria DAS Lab: the GSQ-RCO quants; please cite [GSQ](https://arxiv.org/abs/2604.18556) and [RCO](https://arxiv.org/abs/2605.00649).
