@@ -90,7 +90,7 @@ bin/basalt serve --config basalt_config.json
   [`.basalt` 文件](docs/zh/model-file.md)、[文件格式变更](docs/zh/basalt-file-changelog.md)。
 - **质量：**[精度](docs/zh/precision/index.md)、[方法](docs/zh/precision/quality.md)。
 - **构建与开发：**[构建与测试](docs/zh/building.md)、[新增模型](docs/zh/adding-a-model.md)、[社区实测](docs/zh/community.md)、
-  [更新日志](docs/zh/changelog/index.md)、[贡献指南](CONTRIBUTING.zh-CN.md)。
+  [更新日志](docs/zh/changelog/index.md)、[版本编号](docs/versioning.md)、[贡献指南](CONTRIBUTING.zh-CN.md)。
 
 ## 致谢
 
