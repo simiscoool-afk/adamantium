@@ -2831,6 +2831,31 @@ class SharingTheGpu(unittest.TestCase):
         self.assertEqual(order, ["vision", "engine"])             # the encoder first, as at a start
         self.assertTrue(self.svc.vision.alive())
 
+    def test_encoder_death_alone_restarts_without_the_vram_gate(self):
+        """The loaded engine is what holds the card. With --min-free-vram-mib set, an encoder that died on its own must
+        start again on the next request: falling through to the VRAM check waited for memory the model's own weights
+        are holding, answered 503 "in use by another program", and re-ran before_load, which belongs to a load."""
+        starts, mark = [], Path(tempfile.mkdtemp()) / "ran"
+
+        class DeadEncoder:
+            running = False
+
+            def alive(self):
+                return self.running
+
+            def restart(self):
+                starts.append("restarted")
+                self.running = True
+
+        self.svc.vision = DeadEncoder()
+        self.svc.min_free_vram_mib = 8000
+        self.svc.free_vram_mib = lambda: 100                      # the model is loaded and it is what holds the VRAM
+        self.svc.before_load = [sys.executable, "-c", f"open({str(mark)!r}, 'w').close()"]
+        code, body = self.chat()
+        self.assertEqual(code, 200, body)
+        self.assertEqual(starts, ["restarted"])
+        self.assertFalse(mark.exists())                           # nothing was loaded, so before_load stays out of it
+
     def test_off_by_default(self):
         self.assertEqual((self.svc.idle_unload_s, self.svc.min_free_vram_mib, self.svc.before_load), (0, 0, None))
         self.assertEqual(self.req("/health")[1]["loaded"], True)
