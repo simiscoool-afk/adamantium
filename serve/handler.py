@@ -409,7 +409,9 @@ def make_handler(target: Service | Router):
             if not self._authorized():
                 return
             path = request_path(self.path)   # clients post /v1/messages?beta=true
-            if path.startswith("/v1/") and self._foreign_page():
+            # llama.cpp clients reach load/unload as /models/load and /models/unload; they mutate state exactly like
+            # the /v1 pair, so they take the same origin check before any body is read.
+            if (path.startswith("/v1/") or path in ("/models/load", "/models/unload")) and self._foreign_page():
                 return
             if path in ("/unload", "/load") and not self._control_body():
                 return
@@ -445,7 +447,7 @@ def make_handler(target: Service | Router):
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
                                                          "whole conversation to POST /v1/responses", code="not_found"))
                     return
-                if path in ("/v1/load", "/v1/unload"):
+                if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
                     if not self._own_page("the model can be loaded or unloaded"):
                         return
                     target = router.shown() if req.get("model") is None else router.service_for(req["model"])
@@ -453,7 +455,7 @@ def make_handler(target: Service | Router):
                         self._json(404, {"error": {"message": "model not found"}})
                         return
                     self.svc = target
-                    if path == "/v1/unload":
+                    if path in ("/v1/unload", "/models/unload"):
                         result = target.unload()
                         if result == "busy":
                             raise ModelBusy("a request is running or queued")

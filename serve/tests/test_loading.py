@@ -291,5 +291,36 @@ class Loading(unittest.TestCase):
             "[data-s=\"loading\"]", 'data-s="loading"'))
 
 
+    def test_models_load_and_unload_answer_as_the_v1_pair(self):
+        """llama.cpp clients POST /models/load and /models/unload: the same verdicts and the same state transitions as
+        /v1/load and /v1/unload. The reply carries live timings (v1_status), so the pair is compared on what must match."""
+        self.engine.up, self.engine.unloaded = True, False
+
+        def cycle(load, unload):
+            code_l, body_l = self.post(load, {})
+            mid = self.get("/metrics")["live"]["state"]
+            code_u, body_u = self.post(unload, {})
+            return [code_l, body_l.get("status"), mid, code_u, body_u.get("status"),
+                    self.get("/metrics")["live"]["state"]]
+
+        self.assertEqual(cycle("/models/load", "/models/unload"), cycle("/v1/load", "/v1/unload"))
+
+    def test_models_unload_names_a_model_this_server_does_not_have(self):
+        code, body = self.post("/models/unload", {"model": "not-here"})
+        self.assertEqual(code, 404, body)
+
+    def test_models_load_is_refused_from_a_foreign_page(self):
+        """The /v1 pair is JSON + own page only, so another site's page cannot control the model; the alias must not
+        be a way around it."""
+        req = urllib.request.Request(self.base + "/models/load", data=b"{}",
+                                     headers={"Content-Type": "application/json", "Origin": "https://evil.example"})
+        with self.assertRaises(urllib.error.HTTPError) as got:
+            urllib.request.urlopen(req, timeout=5)
+        body = json.loads(got.exception.read().decode())
+        self.assertEqual(got.exception.code, 403, body)
+        self.assertEqual(body["error"].get("type"), "forbidden", body)   # refused by the origin check, before the
+        # body was read: /models/load and /models/unload are mutating routes and take the /v1 guard, not a lighter one
+
+
 if __name__ == "__main__":
     unittest.main()

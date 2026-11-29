@@ -82,6 +82,15 @@ After the given seconds without requests, the engine frees its VRAM (the driver 
 RAM copy of the experts stay. The next request wakes it in seconds. Linux only. The server stays awake when the GPU state would not fit in
 free RAM with 8 GiB to spare. `--idle-unload` ends the process instead.
 
+## Loading and unloading on request
+
+`POST /models/load` and `POST /models/unload` — the same endpoints as `/v1/load` and `/v1/unload` — load a model or free
+it without restarting the server. The body is `{"model": "<name>"}` for one of several models, or `{}` for the model the
+page shows. The answer is `{"status": ...}` with that model's `/v1/status` fields; a name this server does not have is
+`404`, and unloading while a request is running or queued is refused with `409 model_busy`. Both require a JSON body and
+no foreign `Origin`, so another site's page cannot control the model; with `--api-key` the key is what admits a caller.
+`--idle-sleep` and `--idle-unload` do the same on a timer.
+
 ## Memory floors
 
 Basalt refuses settings that would leave the machine without memory, and never shrinks what you asked for:
