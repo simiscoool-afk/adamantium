@@ -98,6 +98,9 @@ def make_handler(target: Service | Router):
             """A chat response names its request id."""
             if self.live is not None:
                 self.send_header("X-Request-Id", self.live.id)
+            # HTTP/1.0 already means this connection ends, but say it: a pooling client that has put its next
+            # request on the socket before the close arrives reads a truncated reply instead of opening a new one.
+            self.send_header("Connection", "close")
             super().end_headers()
 
         def _open_live(self, rid: str, req: dict) -> None:
