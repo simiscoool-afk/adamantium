@@ -58,8 +58,17 @@ def _text_of(content) -> str:
         return ""
     if isinstance(content, str):
         return content
-    return "".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") in
-                   ("text", "input_text", None))
+    if not isinstance(content, (list, tuple)):
+        raise ValueError("message content must be a string or a list of parts")
+    out = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") not in ("text", "input_text", None):
+            continue
+        text = part.get("text", "")
+        if not isinstance(text, str):
+            raise ValueError('a text part must carry "text" as a string')
+        out.append(text)
+    return "".join(out)
 
 
 IMAGE_PARTS = ("image_url", "input_image", "image")
@@ -178,6 +187,8 @@ def _parts_of(content):
     of text, image and video items. Documents become their text and page images first."""
     if isinstance(content, dict):
         content = [content]
+    if content is not None and not isinstance(content, (str, list, tuple)):
+        raise ValueError("message content must be a string or a list of parts")
     if has_document(content):
         content = expand_documents(content)
     if not _has_image(content):
