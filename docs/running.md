@@ -154,3 +154,13 @@ already read.
 NVFP4 pack, `dynamic`, 400 W + 180 W, cold, time to the first token (measured upstream on Blackwell; this fork builds no NVFP4
 pack, and Ada timings are still open): a 30 s 1280x720 clip (8,202 prompt tokens) 2.7 s; a minute of 3840x2160 HEVC 5.2 s
 (decode 2.6 s, encode 0.3 s, prompt read 1.9 s); of 1920x1080 H.264 4.3 s. A new question on the same 30 s clip: 0.4 s.
+
+## Tokenizing without generating
+
+`POST /tokenize` answers with the model's token ids for `{"content": "..."}`, and `POST /detokenize` with the text of
+`{"tokens": [1, 2, 3]}` — the tokenizer over HTTP, with no request to the engine. Special-token text (`<|im_start|>`) is
+read as its one token unless you send `"parse_special": false`, which takes the same text as its bytes. Both answer for
+the model the page shows, or for a named one with `"model"`. A token id outside the vocabulary, or a body that is not
+what it says (`content` not a string, `tokens` not a list of ids), is a `400` that names the field. When you want the
+count of a whole chat prompt rather than of a string, that is `POST /v1/messages/count_tokens`, which renders the
+template first.
