@@ -53,9 +53,42 @@ class UntimedReads(unittest.TestCase):
                 with self.assertRaises(EngineStartError) as cm:
                     ProcessEngine("basalt", [])
             self.assertLess(time.monotonic() - t0, 30)
-            self.assertIn("did not report READY within 1 s", str(cm.exception))
+            self.assertIn("no sign of life for 1 s", str(cm.exception))
             procs[0].wait(10)                                   # killed, not left running
             self.assertIsNotNone(procs[0].poll())
+
+    def test_a_load_that_reports_outlives_one_that_stays_silent(self):
+        """The READY window runs from the engine's last line, not from the spawn: a pack too big to read in one
+        allowance is not ended for being slow, while an engine that says nothing is ended at it all the same."""
+        reporting = ("import sys, time\n"
+                     "while True:\n"
+                     "    print('INFO still reading weights', file=sys.stderr, flush=True)\n"
+                     "    time.sleep(0.2)\n")
+        silent = "import time\ntime.sleep(600)\n"
+        for fake, want, floor in ((reporting, "still starting after 3 s", 2.0), (silent, "no sign of life for 1 s", 0.0)):
+            with self.subTest(engine="reporting" if floor else "silent"):
+                with tempfile.TemporaryDirectory() as d:
+                    script = Path(d) / "fake_engine.py"
+                    script.write_text(fake, encoding="utf-8")
+                    log = Path(d) / "engine.log"
+                    real = process.subprocess.Popen
+                    procs = []
+
+                    def popen(cmd, **kw):
+                        procs.append(real([sys.executable, str(script), *cmd[1:]], **kw))
+                        return procs[-1]
+                    with mock.patch.object(process.subprocess, "Popen", popen), \
+                            mock.patch.object(process, "ENGINE_READY_S", 1.0), \
+                            mock.patch.object(process, "READY_CEILING_S", 3.0):
+                        t0 = time.monotonic()
+                        with self.assertRaises(EngineStartError) as cm:
+                            ProcessEngine("basalt", [], log=str(log))
+                        el = time.monotonic() - t0
+                    self.assertGreaterEqual(el, floor, "ended before it had to")
+                    self.assertLess(el, 30)
+                    self.assertIn(want, str(cm.exception))
+                    procs[0].wait(10)
+                    self.assertIsNotNone(procs[0].poll())
 
     def test_vision_encode_read_times_out(self):
         silent = Silent()
