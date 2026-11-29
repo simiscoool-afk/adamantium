@@ -1,0 +1,203 @@
+"""A stop lets the replies that are already running finish, and refuses everything after that point.
+
+`shutdown()` used to go straight to the closers: the engine got `QUIT` while it was mid-answer, and the client read
+a truncated reply - which looks like the engine failing on that prompt, not like an operator stopping the server.
+The drain separates the two halves of a stop: nothing new starts and queued requests are told, while the ones
+holding a slot get a bounded window to end."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from serve.engine import modelfile  # noqa: F401  (importing it puts tools/ on sys.path)
+from model_file import ModelWriter  # noqa: E402
+from tokenizer import BYTE_TO_UNICODE  # noqa: E402
+from serve.engine.errors import EngineDied
+from serve.router import FAILED, GRANTED, Router, Turn
+from serve import server as server_module
+
+ROOT = Path(__file__).resolve().parents[2]
+CRLF = b"\r\n"
+
+# An engine that is up and answers, slowly: the answer is 4 s old when a stop arrives a second after the request.
+FAKE = """
+import json, os, sys, time
+if "--gpu-plan" in sys.argv:
+    print(json.dumps({"devices": "0", "cards": [{"smi": 0}]}))
+    raise SystemExit(0)
+print("READY 4096 stop", flush=True)
+for line in sys.stdin:
+    if line.startswith("QUIT"):
+        break
+    if line.startswith(("GEN", "BGEN")):
+        for _ in range(3):                     # a reply that takes ~3 s: id 65 is "A"
+            time.sleep(1.0)
+            print("T 65", flush=True)
+        print("DONE 3 3 20 40 stop", flush=True)
+"""
+
+
+TOKENIZER = {"vocab.json": json.dumps({**{BYTE_TO_UNICODE[b]: b for b in range(256)},
+                                       BYTE_TO_UNICODE[97] + BYTE_TO_UNICODE[98]: 256}).encode(),
+             "merges.txt": (BYTE_TO_UNICODE[97] + " " + BYTE_TO_UNICODE[98]).encode(),
+             "token_type.json": b"[1]", "chat_template.jinja": b"{{ messages }}"}
+
+
+class FakeService:
+    """Enough of a Service for the queue: it is named by turns, and stopped once."""
+
+    def __init__(self, name):
+        self.name, self.stops = name, 0
+
+    def stop(self):
+        self.stops += 1
+
+
+class Drain(unittest.TestCase):
+    def setUp(self):
+        self.svc = FakeService("one")
+        self.router = Router([self.svc])
+
+    def grant(self, holds=True):
+        """A turn that has been granted a slot, which is what `running` counts."""
+        turn = Turn(self.svc, holds=holds)
+        with self.router.cv:
+            turn.state = GRANTED
+            if holds:
+                self.router.running += 1
+        return turn
+
+    def test_an_idle_server_drains_at_once(self):
+        t0 = time.monotonic()
+        self.assertEqual(self.router.wait_for_drain(5.0), 0)
+        self.assertLess(time.monotonic() - t0, 1.0, "nothing was running: there was nothing to wait for")
+
+    def test_the_drain_waits_for_a_running_reply_and_notifies_when_it_leaves(self):
+        turn = self.grant()
+        self.assertEqual(self.router.wait_for_drain(0.3), 1, "the bound expired with the reply still running")
+        self.assertEqual(self.svc.stops, 0, "draining is not stopping")
+        threading.Timer(0.2, lambda: self.router.leave(turn)).start()
+        t0 = time.monotonic()
+        self.assertEqual(self.router.wait_for_drain(5.0), 0, "it woke when the reply left, not when the bound ran out")
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_a_running_reply_survives_the_drain_that_refuses_the_queued(self):
+        """The invariant the whole change rests on: a stop turns new work away, it never cancels the running one."""
+        running, queued = self.grant(), [Turn(self.svc, holds=False), Turn(self.svc, holds=False)]
+        with self.router.cv:
+            self.router.queue.extend(queued)
+        self.router.begin_drain()
+        self.assertEqual(self.router.running, 1, "the reply that holds a slot keeps it")
+        self.assertEqual(list(self.router.queue), [], "the queue is emptied")
+        for turn in queued:
+            self.assertEqual(turn.state, FAILED)
+            self.assertIsInstance(turn.error, EngineDied)
+        self.router.leave(running)                       # and it can still finish normally afterwards
+        self.assertEqual(self.router.running, 0)
+
+    def test_stop_stops_the_services(self):
+        self.router.stop()
+        self.assertEqual(self.svc.stops, 1)
+        self.assertTrue(self.router.stopping)
+
+    def test_the_bound_is_a_constant_an_operator_can_reason_about(self):
+        self.assertGreater(server_module.DRAIN_S, 0)
+        self.assertLessEqual(server_module.DRAIN_S, 300, "a stop that takes minutes is a hang, not a drain")
+
+
+class StopMidReply(unittest.TestCase):
+    """A real server, a real engine subprocess, a reply in flight, and a SIGTERM between the two."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = Path(self.tmp.name)
+        src, self.fake = d / "engine_src.py", d / "fake-engine.py"
+        if os.name == "nt":
+            src.write_text(FAKE)
+            self.fake = d / "fake-engine.cmd"
+            self.fake.write_text(f'@"{sys.executable}" "{src}" %*\r\n')
+        else:
+            self.fake.write_text("#!" + sys.executable + "\n" + FAKE)
+            self.fake.chmod(0o700)
+        model = d / "m.basalt"
+        w = ModelWriter(str(model))
+        w.add_bytes("meta", json.dumps({"name": "drain-test", "gguf_kv": {}}).encode())
+        for n, b in TOKENIZER.items():
+            w.add_bytes("tokenizer/" + n, b)
+        w.close()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        (d / "config.json").write_text(json.dumps(
+            {"version": 2, "server": {"host": "127.0.0.1", "port": self.port}, "engine": {},
+             "models": [{"model": str(model), "alias": "one"}]}))
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "serve.server", "--engine-bin", str(self.fake), "--config", str(d / "config.json"),
+             "--api-key", "test-key"],
+            cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            env={**os.environ, "PYTHONPATH": str(ROOT), "HOME": str(d)})
+
+    def wait_loaded(self):
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                self.fail(f"the server exited before it loaded: {self.proc.stdout.read()[-400:]}")
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/health",
+                                         headers={"Authorization": "Bearer test-key"})
+            try:
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    if json.load(r).get("loaded"):
+                        return
+            except (urllib.error.URLError, OSError, ValueError):
+                pass
+            time.sleep(0.2)
+        self.fail("the model never loaded")
+
+    def test_a_reply_in_flight_is_not_cut_short_by_a_stop(self):
+        self.wait_loaded()
+        got = {}
+
+        def ask():
+            body = json.dumps({"model": "one", "messages": [{"role": "user", "content": "hi"}],
+                               "max_tokens": 16}).encode()
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", data=body,
+                                         headers={"Authorization": "Bearer test-key",
+                                                  "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    got["code"], got["body"] = r.status, json.load(r)
+            except Exception as e:                              # noqa: BLE001 - the point is what the client sees
+                got["error"] = repr(e)
+
+        th = threading.Thread(target=ask, daemon=True)
+        th.start()
+        time.sleep(1.5)                                         # the reply is being generated (it takes ~4 s)
+        os.kill(self.proc.pid, signal.SIGTERM)
+        th.join(120)
+        out = self.proc.communicate(timeout=120)[0]
+        self.assertIn("stopped", out, out[-400:])
+        self.assertEqual(self.proc.returncode, 0, out[-400:])
+        self.assertNotIn("error", got, f"the client never got its reply: {got.get('error')} :: {out[-300:]}")
+        self.assertEqual(got["code"], 200, got)
+        # The reply's tokens may be split between the answer and its thinking by the dialect, so count them rather
+        # than compare a string: what matters is that all three arrived after the stop began.
+        m = got["body"]["choices"][0]["message"]
+        said = (m.get("content") or "") + (m.get("reasoning_content") or "")
+        self.assertEqual(said.count("A"), 3, f"the stop cut the reply: {said!r} :: {out[-300:]}")
+        # (finish_reason is not asserted: this fake never sends the end-of-turn token, so "length" is honest.)
+
+
+if __name__ == "__main__":
+    unittest.main()
