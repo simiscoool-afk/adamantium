@@ -2,7 +2,7 @@
 
 [English](../running.md)
 
-设置：[配置](configuration/index.md)。诊断标志：`bin/basalt --help`。多个模型：[模型与路由](configuration/models.md)。
+设置：[配置](configuration/index.md)。诊断标志：`bin/basalt --help`。多个模型：[模型与路由](configuration/models.md)。每个状态码对客户端意味着什么：[HTTP 接口](../api.md)。
 
 ## 启动
 

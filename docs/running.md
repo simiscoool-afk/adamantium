@@ -2,7 +2,7 @@
 
 [简体中文](zh/running.md)
 
-Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt --help`. Several models: [models and the router](configuration/models.md).
+Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt --help`. Several models: [models and the router](configuration/models.md). What each answer means to a client: [the HTTP interface](api.md).
 
 ## Start-up
 
