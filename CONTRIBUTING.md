@@ -1,7 +1,5 @@
 # Contributing to Adamant
 
-[简体中文](CONTRIBUTING.zh-CN.md)
-
 Adamant targets Qwen3.8-Flash-Next on NVIDIA Ada GPUs, with Ampere (sm_86) accepted in scope. Ada support is under development; the inherited Blackwell implementation is not evidence of Ada correctness or performance. The [parity, quality and benchmark rules](#what-every-change-must-include) below define what a change needs, and [Ada execution and validation](docs/precision/ada.md) records the paths still to be measured.
 
 ## Scope
@@ -54,7 +52,7 @@ Adamant targets Qwen3.8-Flash-Next on NVIDIA Ada GPUs, with Ampere (sm_86) accep
 - Never amend or force-push shared branches; add new commits.
 - No notes, scratch files or generated reports in the repo.
 - Docs: no file over 300 lines; split a longer topic into a folder of files; keep docs short, stateless and free of duplication. Web UI text uses proper casing ("Adamant") and no em dashes.
-- Docs are written in English: a new page needs no translation. Pages that already have a Simplified Chinese counterpart (`docs/` mirrored under `docs/zh/`, `README.zh-CN.md`, `CONTRIBUTING.zh-CN.md`), cross-linked at the top, keep it — change both files of a pair in the same commit. A relative link names a file and a heading that exist, and anchors are per-language, so a Chinese section has a Chinese anchor and an English `#anchor` copied into a Chinese page is a broken link; a Chinese page keeps its English original and its link back. `tools/check_docs.py` enforces this and `python3 tools/check_docs.py` is quick to run. See `AGENTS.md` for the full rule.
+- Docs are written in English, and only in English: this fork deleted the Simplified Chinese mirrors it inherited, so a new or changed page asks for no counterpart edit.
 - A PR description lists: what changed, the parity results, the microbench and `basalt-bench` before/after (with the power limit), and the quality-check result.
 
 ## Other ways to help

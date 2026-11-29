@@ -1,7 +1,5 @@
 # Community runs
 
-[简体中文](zh/community.md)
-
 Benchmark runs submitted by users, all taken with the same preset so the rows compare, live in `docs/community/benchmarks.json`. Most of them are Basalt's Blackwell runs, inherited with the fork. The two Ampere rows — a 12 GiB RTX 3080 Ti beside a 16 GiB RTX A4000 in one Windows box, submitted by @Codemaster64 — were taken on Adamant `518b3173`, the commit this fork descends from: the serving work this tree has added since is not in their numbers, and no row here has been taken on this fork's own build yet. Every row records the engine `commit` it was measured on, so a row can always be read against the tree it came from.
 
 ## Add your run
