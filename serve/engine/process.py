@@ -64,6 +64,10 @@ PP_SLACK = 3.0
 # for good (the engine sits idle, so no watchdog fires). Generous: a cold model load is not a hang. A process that
 # says nothing for this long is ended, and the next request starts it again.
 ENGINE_READY_S = 900.0
+# A load that is reporting is working: every line the narrator reads from the engine's log moves the READY deadline
+# to this same allowance from that line, so a 100 GB pack read cold is not ended for being slow. READY_CEILING_S is
+# absolute - the start still ends, however chatty the engine is.
+READY_CEILING_S = 3600.0
 QUIT_S = 20.0            # an engine's time to end after QUIT
 QUIT_DISK_S = 300.0      # ... with a disk tier: it writes the conversations it holds first
 
@@ -242,6 +246,8 @@ class ProcessEngine:
         self.ended, self.unloaded = True, True
         if "loading" not in self.__dict__:               # restart() holds these across its __init__ calls
             self.loading, self.load_status = False, {}
+        self.ready_watch = False       # the READY wait is running: the narrator's lines may extend it
+        self.ready_deadline = self.ready_ceiling = 0.0
         self.asleep = False              # its GPU state suspended by the driver (sleep/wake)
         self.restore_s = 0.0             # the driver's part of the last wake
         self.max_context = int(flag_value(args, "--max-context") or 0)   # the engine's own at READY
@@ -290,10 +296,13 @@ class ProcessEngine:
         # the lines come from a thread up to READY, so the read can time out and the rest of the stream stays for _pump
         ready_q: queue.Queue = queue.Queue()
         threading.Thread(target=self._ready_pump, args=(self.proc, ready_q, self.log), daemon=True).start()
-        ready_deadline = time.monotonic() + ENGINE_READY_S
+        self.load_status = {}                             # this start's lines only: the reason says which case it was
+        now = time.monotonic()
+        self.ready_deadline, self.ready_ceiling = now + ENGINE_READY_S, now + READY_CEILING_S
+        self.ready_watch = True
         timed_out = False
         while True:
-            left = ready_deadline - time.monotonic()
+            left = self.ready_deadline - time.monotonic()
             if left <= 0:
                 timed_out = True
                 break
@@ -315,6 +324,7 @@ class ProcessEngine:
                 self.can_stop = "stop" in f[2:]
                 break
         loading.set()
+        self.ready_watch = False
         if log:
             narrator.join(2)                            # its lines precede what follows READY
         if self.max_context <= 0:
@@ -332,7 +342,8 @@ class ProcessEngine:
             except (OSError, subprocess.TimeoutExpired):
                 pass
             if timed_out:
-                reason = f"the engine did not report READY within {ENGINE_READY_S:.0f} s"
+                reason = (f"the engine gave no sign of life for {ENGINE_READY_S:.0f} s" if not self.load_status else
+                          f"the engine was still starting after {READY_CEILING_S:.0f} s")
                 note = ""
             elif errors := start_errors(log, log_start):   # the engine's own reason
                 reason = "; ".join(dict.fromkeys(errors))
@@ -385,7 +396,12 @@ class ProcessEngine:
         self.pump.start()
 
     def _note_load(self, status: dict) -> None:
+        """The narrator read new lines from the engine's log: the load is working, not wedged. During a start that
+        moves the READY deadline, so a pack too big to read in one allowance is not killed for being slow;
+        READY_CEILING_S still ends one that never finishes."""
         self.load_status = status
+        if self.ready_watch:
+            self.ready_deadline = min(time.monotonic() + ENGINE_READY_S, self.ready_ceiling)
 
     @staticmethod
     def _ready_pump(proc, out: queue.Queue, log=None) -> None:
