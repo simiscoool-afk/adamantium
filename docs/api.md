@@ -1,0 +1,131 @@
+# The HTTP interface
+
+One engine answers three dialects. This page is what a client can rely on: which paths exist, what each refusal
+means, which ones are worth sending again, and what an error body looks like on the API you called. Server options
+are in [configuration](configuration/index.md); how the server behaves while it loads or swaps is in
+[running the server](running.md).
+
+## The dialects
+
+| Path | Body | Notes |
+|---|---|---|
+| `POST /v1/chat/completions` | OpenAI Chat Completions | tools, streaming, structured output |
+| `POST /v1/messages` | Anthropic Messages | sends `anthropic-version`; `POST /v1/messages/count_tokens` answers a count, not a reply |
+| `POST /v1/responses` | OpenAI Responses | stateless: there is no stored response to continue, and a 404 says so instead of failing quietly |
+
+All three reach the same slot, the same sampler and the same chat template, so a reply is the same reply whichever
+door it came in by. `model` names a served model, or is left out to use the one the server shows.
+
+## Keys
+
+Set one with `--api-key` or `--api-key-file`; send it as `Authorization: Bearer …` or as `x-api-key` (the
+Anthropic SDKs' header). With no key configured every path is open, which is the default for a machine that only
+serves itself.
+
+`GET /health` never needs a key: a probe has to be able to ask whether the server is up, and whether it wants a
+key at all — its answer carries `"api_key": true|false`. Everything that reveals or changes state (`/props`,
+`/metrics`, `/status`, `/slots`, `/api/logs`, `/v1/models`, the token and control endpoints) asks for one when the
+server has one. The web page at `/` is served to anyone who can reach the port; the controls in it work only when
+the request comes from the server's own address, so a page loaded across the network can look but not load.
+
+## Statuses, and whether to send again
+
+| Status | What it means | `Retry-After` | Send it again? |
+|---|---|---|---|
+| 400 | the request itself: a body that is not JSON of the expected shape, a field of the wrong type | none | no — the same body fails again |
+| 401 | missing or wrong key | none | no — the key is the problem |
+| 403 | a `Host` or `Origin` the server will not answer, or a control sent from somewhere other than the server's own page | none | no |
+| 404 | no such path, or a model this server does not serve | none | no |
+| 409 | a model load or unload refused because requests are active or queued | 2 s | yes, once requests drain |
+| 413 | a body over `--max-payload-mib`, or over 64 KiB for a control request | none | no |
+| 415 | the body is not `application/json` | none | no |
+| 503 | the server could not answer this one | see below | usually yes |
+| 500 | the engine failed on a request it accepted | none | the next request restarts it |
+
+`Retry-After` arrives only on the refusals that will read the same way if asked again, and its value is how long
+the server expects to be in that state:
+
+- a model still loading — 5 s. The first request after a start pays for the load; a later one waits.
+- a card held by another program, below `--min-free-vram-mib` — 10 s, the memory has to be let go first.
+- a control refused for active requests — 2 s.
+- an engine that died too often on the way up — the guard names the exact seconds it will keep refusing for.
+
+A 400 carries no hint, because waiting changes nothing. Neither does an engine that ended mid-request: the
+server's own next request starts it again, so a delay the client added on its own would only make it later.
+
+## Error bodies
+
+Each dialect gets its own envelope, on a plain answer and on a stream alike:
+
+```jsonc
+// /v1/chat/completions                          // /v1/messages
+{ "error": { "type": "invalid_request_error",    { "type": "error",
+             "message": "…",                              "error": { "type": "invalid_request_error",
+             "param": null, "code": null }                          "message": "…" } }
+
+// /v1/responses
+{ "error": { "message": "…", "type": "invalid_request_error", "param": null, "code": null } }
+```
+
+`error.type` is always present; where an answer does not name one, it takes the type its status means
+(`not_found_error` for a 404, `authentication_error` for a 401, and so on). Two names are this server's own and are
+kept as they are: `model_busy` on a refused control, and `server_error` on an engine that could not be reached.
+
+A stream that fails after its headers went out — a request that waited for a model swap, say — gets the failure as
+an error event in the same shape, so one parser covers both:
+
+```text
+data: {"error": {…}}          then  data: [DONE]        # /v1/chat/completions
+event: error
+data: {"type": "error", "error": {…}}                    # /v1/messages, /v1/responses
+```
+
+## An answer always arrives
+
+A refusal is delivered as that answer, never as a dropped connection. This is not obvious: a 401 that is written
+before the request body has been read leaves a client still writing, the reset that follows arrives instead of the
+answer, and every SDK reports "could not reach the server" rather than "your key is wrong". So the server drains
+the announced body before it refuses — in pieces, keeping no copy, waiting no longer than 5 s for a client that
+stopped sending. A body already over the limit is not drained, because that answer closes the connection by design.
+
+Every response carries `Connection: close`. The server is a single process reading and writing request bodies of
+hundreds of megabytes; keeping a socket open between them buys a stalled keep-alive reader for a card that is
+already busy.
+
+## A message's `content`
+
+`content` is a string, including the empty string. It is `null` in exactly one case, the one OpenAI's own API
+defines it for: an assistant message that is only a tool call. Reasoning a model emits arrives separately as
+`reasoning_content` on the chat dialect and as a `thinking` block on Anthropic's, so an answer's text stays what
+the model would have said out loud.
+
+## Tokens and models, without generating
+
+- `POST /tokenize` and `POST /detokenize` drive the tokenizer over HTTP without taking a slot —
+  [tokenizing without generating](running.md#tokenizing-without-generating).
+- `POST /models/load` and `POST /models/unload` change what is resident —
+  [loading and unloading on request](running.md#loading-and-unloading-on-request).
+
+Both groups take the same guard as a load: a key when the server has one, and the server's own page when it does
+not.
+
+## Server state
+
+| Path | Answer |
+|---|---|
+| `GET /health` | up, loaded, loading, percent, context, whether a key is wanted, swap state. No key. |
+| `GET /props` | what the server is: version, model and alias, geometry, the flags it was started with |
+| `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures. `?model=` for one model |
+| `GET /status` | the current or last request, its rate, and the tail of its answer |
+| `GET /slots` | one row per decoding slot: what it holds, what it is doing |
+| `GET /api/logs` | the server's own recent log lines |
+| `GET /v1/models` | OpenAI's list shape |
+
+The same figures are on the browser page at `/` — [the stats page](running.md#the-stats-page).
+
+## Stopping the server
+
+A stop that lands while replies are running lets them finish, up to 30 s, and refuses new work the moment it
+begins. A second `SIGTERM` or Ctrl+C ends that wait at once. A client therefore sees one of two things: its own
+reply, or a 503 for a request that had not started yet. Something that polls for the process to exit after
+signalling it should expect up to that window — the conversation it holds is written to disk inside it.
