@@ -1,7 +1,5 @@
 # Qwen3.8-Flash-Next precision
 
-[简体中文](../zh/precision/qwen38-flash-next.md)
-
 Where Flash-Next rounds and what each rounding costs. Method and reference: [quality](quality.md). Guide:
 [Flash-Next](../models/qwen38-flash-next.md).
 

@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""The docs keep their own promises: links resolve, and the Chinese pages that exist stay honest.
+"""The docs keep their own promises: every relative link resolves.
 
-Three rules, each with no legitimate exception in this repository, so a failure is always a defect to fix (in the docs,
+Two rules, each with no legitimate exception in this repository, so a failure is always a defect to fix (in the docs,
 or in this file if a rule has genuinely changed):
 
-1. A relative link to a `.md` names a file that exists, and when it names a section, a heading that exists there.
-   A reworded heading leaves its links behind. Anchors are per-language: a Chinese heading's anchor is Chinese, so a
-   link copied from an English page into its mirror breaks even though the mirror has the same section.
-2. Every page under `docs/zh/` has an English original. `docs/` is the source and the translation follows it, never the
-   other way round, so a Chinese page whose English was renamed or dropped now contradicts the source. New pages need
-   no translation: this fork documents in English.
-3. Every page under `docs/zh/` links back to its English original in its first lines, by the right relative path.
+1. A relative link to a `.md` names a file that exists. A page deleted or renamed leaves its links behind.
+2. When a link names a section, that heading exists in the page. A reworded heading leaves its links behind.
 
-    python3 tools/check_docs.py [PATH ...]      # defaults to docs/, the README and CONTRIBUTING pairs
+Docs here are written in English only. The Simplified Chinese mirrors inherited from upstream were dropped from this
+fork, so there is no translation to keep in step and nothing checks a `docs/zh/` tree.
+
+    python3 tools/check_docs.py [PATH ...]      # defaults to docs/, the README and CONTRIBUTING
 Exit status 1 with one line per problem.
 """
 from __future__ import annotations
@@ -23,7 +21,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-ZH = DOCS / "zh"
 LINK = re.compile(r"\[[^\]]*\]\(\s*(?!https?://|mailto:)([^)\s]+)")
 HEAD = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
 FENCE = re.compile(r"^ {0,3}(```|~~~)")
@@ -73,28 +70,10 @@ def bad_links(path: Path) -> list[str]:
     return out
 
 
-def mirrors() -> list[str]:
-    """Every Chinese page has its English original, and links back to it. Adding an English page asks for no
-    translation; deleting or renaming one leaves a Chinese page stranded, and that is what this reports."""
-    out = []
-    en = {p.relative_to(DOCS) for p in DOCS.rglob("*.md") if p.relative_to(DOCS).parts[0] != "zh"}
-    zh = {p.relative_to(ZH) for p in ZH.rglob("*.md")}
-    for rel in sorted(str(r) for r in zh - en):
-        out.append(f"{ZH / rel}: no English original (docs/{rel} is missing)")
-    for rel in sorted(zh & en):
-        page = ZH / rel
-        want = f"]({'../' * len(rel.parts)}{rel})"
-        if want not in page.read_text(encoding="utf-8")[:400]:
-            got = re.findall(r"\[English\]\([^)]*\)", page.read_text(encoding="utf-8")[:400])
-            out.append(f"{page}: links back to its English original as {want[2:-1]!r}, found {got or 'nothing'}")
-    return out
-
-
 def main(argv: list[str]) -> int:
-    roots = [Path(a) for a in argv[1:]] or [DOCS, ROOT / "README.md", ROOT / "README.zh-CN.md",
-                                            ROOT / "CONTRIBUTING.md", ROOT / "CONTRIBUTING.zh-CN.md"]
+    roots = [Path(a) for a in argv[1:]] or [DOCS, ROOT / "README.md", ROOT / "CONTRIBUTING.md"]
     files = [p for r in roots for p in ([r] if r.is_file() else sorted(r.rglob("*.md")))]
-    bad = [line for f in files for line in bad_links(f)] + (mirrors() if DOCS.exists() else [])
+    bad = [line for f in files for line in bad_links(f)]
     for line in bad:
         print(line)
     print(f"{len(files)} files, {len(bad)} problem(s)")
