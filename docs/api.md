@@ -119,9 +119,20 @@ not.
 | `GET /status` | the current or last request, its rate, and the tail of its answer |
 | `GET /slots` | one row per decoding slot: what it holds, what it is doing |
 | `GET /api/logs` | the server's own recent log lines |
+| `GET /api-monitor` | the request browser — **only with `--api-monitor`**; the page itself needs no key |
+| `GET /api/monitor` | the last 100 requests per model: prompt, answer, reasoning, tool calls. Needs a key |
+| `POST /api/monitor/clear` | forget the finished ones; the server's own page only |
 | `GET /v1/models` | OpenAI's list shape |
 
 The same figures are on the browser page at `/` — [the stats page](running.md#the-stats-page).
+
+## What the server keeps about your requests
+
+Nothing, unless you ask. With `--api-monitor` it keeps the last 100 generation requests per model in memory — the
+prompt as sent, the answer, the reasoning, the tool calls — for `/api-monitor`, and forgets them at the next restart.
+Without the flag no request body is retained and the three routes answer 404. This is a fork decision rather than an
+upstream one: an earlier request monitor was removed here on the rule that the server keeps only what its stats page
+reads, and it came back opt-in.
 
 ## Stopping the server
 

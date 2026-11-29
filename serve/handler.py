@@ -27,6 +27,8 @@ from serve.config import checked_sampling
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
 from serve.api.openai import openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
+from serve import monitor
+from serve.monitor import clear as clear_monitor, gather
 from serve.prompt import ContextOverflow, primed
 from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
 from serve.live import AnswerNowRefused
@@ -318,6 +320,8 @@ def make_handler(target: Service | Router):
         def _json(self, code, obj, retry_after=None):
             if code >= 400:
                 obj = self._envelope(code, obj)                   # the same envelope whether or not the stream started
+            if getattr(self, "svc", None) is not None:
+                self.svc.monitor.json(code, obj)                  # what was answered, not only what was asked
             if self.sse_open:
                 return self._stream_error(obj)
             body = json.dumps(obj, ensure_ascii=False).encode()
@@ -376,6 +380,29 @@ def make_handler(target: Service | Router):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if path == "/api-monitor" and not monitor.ENABLED:
+                self._json(404, {"error": {"message": "not found"}})   # --api-monitor turns the whole feature on
+            elif path == "/api-monitor":                    # the page is inert without the data, so it needs no key
+                body = (ROOT / "serve" / "web" / "monitor.html").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/api/monitor":
+                if not monitor.ENABLED:
+                    self._json(404, {"error": {"message": "not found"}})
+                elif self._authorized():
+                    q = parse_qs(urlsplit(self.path).query)
+                    rid = (q.get("id") or [None])[0]
+                    data = gather(router.services, rid)
+                    if rid is not None and data is None:
+                        self._json(404, {"error": {"message": "request not found"}})
+                    else:
+                        self._json(200, data)
                 return
             if path == "/metrics":
                 if self._authorized():
@@ -445,10 +472,18 @@ def make_handler(target: Service | Router):
             if (path.startswith("/v1/") or
                     path in ("/models/load", "/models/unload", "/tokenize", "/detokenize")) and self._foreign_page():
                 return
-            if path in ("/unload", "/load") and not self._control_body():
+            if path in ("/unload", "/load", "/api/monitor/clear") and not self._control_body():
                 return
             # own page and JSON only: a form POST from any site must not control the model
             if path in ("/unload", "/load") and not self._own_page("the model can be loaded or unloaded"):
+                return
+            if path == "/api/monitor/clear" and not self._own_page("the request monitor can be cleared"):
+                return
+            if path == "/api/monitor/clear" and not monitor.ENABLED:
+                self._json(404, {"error": {"message": "not found"}})
+                return
+            if path == "/api/monitor/clear":                    # it holds prompt and answer text, so this machine only
+                self._json(200, clear_monitor(router.services))
                 return
             if path == "/unload":                            # unload between requests
                 try:
@@ -536,6 +571,8 @@ def make_handler(target: Service | Router):
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
+                if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+                    self.svc.monitor.begin(path, req)             # one open record per generation request, this thread's
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
@@ -595,6 +632,8 @@ def make_handler(target: Service | Router):
                 self._end_request()
 
         def _end_request(self) -> None:
+            if getattr(self, "svc", None) is not None:
+                self.svc.monitor.finish()                         # closes the record even when the answer ended in error
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None
@@ -784,8 +823,9 @@ def make_handler(target: Service | Router):
                                                  image_access=self._image_access())
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
-            chunks = primed(openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                                          session=self._session_id(req), live=self.live), ids)
+            chunks = primed(self.svc.monitor.capture(
+                openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
+                              session=self._session_id(req), live=self.live), "openai"), ids)
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))
             self._sse()
@@ -835,7 +875,7 @@ def make_handler(target: Service | Router):
                 if done is not None and done["finish"] != "cancel" and not cancel.is_set():
                     yield from asm.finish(done)
             try:
-                items = primed(events(), ids)
+                items = primed(self.svc.monitor.capture(events(), "responses"), ids)
             except EngineError:
                 raise
             except ValueError as e:                          # too long for the context: found when the engine counted
@@ -992,8 +1032,9 @@ def make_handler(target: Service | Router):
                                                  image_access=self._image_access())
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
-            events = primed(anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                                              session=self._session_id(req), live=self.live), ids)
+            events = primed(self.svc.monitor.capture(
+                anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
+                                 session=self._session_id(req), live=self.live), "anthropic"), ids)
             if not req.get("stream"):
                 return self._json(200, anthropic_collect(events))
             self._sse()
