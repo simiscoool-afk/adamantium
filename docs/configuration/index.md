@@ -141,7 +141,7 @@ Unless `relaxed-drafting` is on, output is exactly plain decoding's.
 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
-| `spec` | engine | integer | 8 (MTP), else 0 | Verify windows of at most N tokens. `0` or `1` turns it off. |
+| `spec` | engine | integer | 8 (MTP), else 0 | The MTP's draft window in tokens. `0` or `1` turns speculation off. Prompt lookup (on by default) may widen the verify window by up to 2 tokens, to at most 8, so a running engine reports `spec=N+2` with `mtp_max=N`: the window it runs, not the number set. |
 | `suffix-draft` | engine | tokens | 3 (`0` = MTP only) | Flash-Next only. Prompt lookup: fill a window from an earlier repeat of at least N tokens. |
 | `mtp-max-t` | engine | integer | 0 (= `spec`) | Flash-Next only. Caps the MTP's own windows. |
 | `mtp-window` | engine | cells | 32768 (`0` = all) | Flash-Next only. The drafter attends to the last N cells. |
