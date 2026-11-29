@@ -294,13 +294,15 @@ def make_handler(target: Service | Router):
                 data = b"data: " + json.dumps({"error": err}, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
 
-        def _json(self, code, obj):
+        def _json(self, code, obj, retry_after=None):
             if self.sse_open:
                 return self._stream_error(obj)
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self._cors()
+            if retry_after:                        # only for an answer that means the same request later
+                self.send_header("Retry-After", str(int(retry_after)))
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -547,11 +549,14 @@ def make_handler(target: Service | Router):
                 else:
                     self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
             except ModelBusy as e:
-                self._json(409, {"error": {"type": "model_busy", "message": str(e)}})
+                self._json(409, {"error": {"type": "model_busy", "message": str(e)}}, getattr(e, "retry_after", None))
             except (GpuBusy, EngineStarting) as e:
-                self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                self._json(503, {"error": {"type": "server_error", "message": str(e)}}, getattr(e, "retry_after", None))
             except EngineDied as e:                          # before the answer started
-                self._json(503, {"error": {"type": "server_error", "message": self._died(e)}})
+                # An engine that died is restarted for the next request, so no hint here - unless the refusal is the
+                # start guard's own, which knows how long it will hold.
+                self._json(503, {"error": {"type": "server_error", "message": self._died(e)}},
+                           getattr(e, "retry_after", None))
             except EngineStuck as e:                         # the engine could not be ended
                 self._json(503, {"error": {"type": "server_error", "message": str(e)}})
             except ClientGone:                               # it left while queued

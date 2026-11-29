@@ -36,9 +36,13 @@ class EngineStartError(EngineDied):
 class EngineStarting(RuntimeError):
     """The engine has not said READY yet, so there is no context size to plan with (a 503)."""
 
+    retry_after = 5        # the load either reports READY or is ended; a sooner retry answers the same way
+
 
 class ModelBusy(RuntimeError):
     """A model control was refused because requests are active or queued."""
+
+    retry_after = 2        # requests finish; the control is worth another try shortly
 
 
 class EngineSilent(EngineDied):
@@ -60,3 +64,5 @@ class EngineStuck(RuntimeError):
 
 class GpuBusy(RuntimeError):
     """The model is unloaded and free VRAM is below min_free_vram_mib, so the engine is not started."""
+
+    retry_after = 10       # whatever held the card has to let go first

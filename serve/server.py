@@ -48,6 +48,9 @@ from serve.util.text import ByteTokenizer  # noqa: E402
 SWAP_START_TRIES = 2      # a swap's load: a second try for VRAM still being released, not a third for clients to wait on
 # what ends the server the same way Ctrl+C does; SIGHUP has no Windows spelling, so it is added where it exists
 STOP_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
+# What a stop waits for the replies that are running to finish, before the engine is ended. A long answer can
+# outlast it, and a second stop ends the wait: the bound is what keeps `systemctl stop` a stop and not a hang.
+DRAIN_S = 30.0
 
 
 def fail(msg: str) -> None:
@@ -409,7 +412,19 @@ def main() -> int:
             pass
 
     def shutdown():
-        """Everything the wait loop's stop path closes, from whichever point the stop arrived."""
+        """Everything the wait loop's stop path closes, from whichever point the stop arrived. The replies that are
+        already running go first: closing an engine ends them mid-sentence, and a client reads that as the server
+        dying on an answer rather than as a stop."""
+        router.begin_drain()                       # nothing new starts, and what is queued is told so
+        try:
+            left = router.wait_for_drain(DRAIN_S)
+        except KeyboardInterrupt:                  # second stop: nothing is waited for
+            left = -1
+        if left < 0:
+            print("[server] forced: ending the replies that are running", flush=True)
+        elif left:
+            print(f"[server] warning: {left} repl{'y is' if left == 1 else 'ies are'} still running after "
+                  f"{DRAIN_S:g} s; ending them", flush=True)
         closers = [router.stop, httpd.shutdown]
         for s in services:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
