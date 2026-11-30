@@ -56,6 +56,9 @@ Command line `--name`; the Where column says which config block takes it.
 | --- | --- | --- | --- | --- |
 | `model` | model entry | path | required | The `.basalt` file: weights, tokenizer, chat template, drafter, vision projector and default sampling. |
 | `alias` | model entry | string | name in the file | The model name the API reports. |
+| `totals-file` | server | path | none | Keep the lifetime token counters here, so a restart does not forget what the server has done. `none` turns it off. With several models each gets its own file, named after it: two models sharing one file would double-count each other's tokens. |
+| `cost-in`, `cost-out` | server | USD per million | `0` | What a million input / output tokens would cost from an API. They turn `/metrics`' counters into `cost_usd`; they change nothing else, and `0` says "not priced", not "free". |
+| `cost-cache-write`, `cost-cache-hit` | server | USD per million | same as `cost-in` | The two halves of a prompt: tokens read for the first time, and tokens the prefix cache already held. An API priced without prompt caching leaves both unset. |
 | `chat-template` | server | path | none | Render prompts with this Jinja file instead of the model's own chat template. |
 | `host` | server | address | `127.0.0.1` | Listen address. `0.0.0.0` serves the network; never without `api-key`. |
 | `port` | server | integer | `8080` | TCP port. |

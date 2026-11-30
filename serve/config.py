@@ -263,6 +263,11 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     a.skipped = []
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}
     a.sampling_cli = {k for k in a.sampling_launch if getattr(a_cli, k) is not None}
+    a.pricing_cli = set()                       # a price set here beats one restored from the totals file
+    for flag, attr in (("--cost-in", "cost_in"), ("--cost-out", "cost_out"),
+                       ("--cost-cache-write", "cost_cache_write"), ("--cost-cache-hit", "cost_cache_hit")):
+        if any(w == flag or w.startswith(flag + "=") for w in cli):
+            a.pricing_cli.add(attr)
     if a.vision == "":                                     # a bare --vision
         ap.error(VISION_USAGE)
     for act in ap._actions:                                # a repeatable command-line option replaces the file's
@@ -464,6 +469,17 @@ def vision_setting(text: str) -> str:
         raise argparse.ArgumentTypeError(str(e)) from None
 
 
+def cost_rate(text: str) -> float:
+    """argparse type: a per-million-token price in USD; a finite number >= 0."""
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a non-negative number, not {text!r}") from None
+    if not math.isfinite(v) or v < 0:
+        raise argparse.ArgumentTypeError(f"expected a non-negative number, not {text!r}")
+    return v
+
+
 def image_url_host(text: str) -> str:
     """argparse type: HOST or HOST:PORT an image URL from another machine may name."""
     try:
@@ -596,6 +612,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="log one line per request and the raw model text after each reply")
     ap.add_argument("--request-lines", action="store_true",
                     help="echo the engine's per-request summary on stdout, for a supervisor that only sees this output")
+    ap.add_argument("--totals-file", default="", metavar="PATH",
+                    help="keep the lifetime token counters here, so a restart does not lose what the server has done; 'none' "
+                         "turns it off; with several models each gets its own file named after it")
+    ap.add_argument("--cost-in", type=cost_rate, default=0, metavar="USD",
+                    help="price per million input tokens, for the cost figure in /metrics")
+    ap.add_argument("--cost-out", type=cost_rate, default=0, metavar="USD",
+                    help="price per million output tokens")
+    ap.add_argument("--cost-cache-write", type=cost_rate, default=None, metavar="USD",
+                    help="price per million new (cache-write) input tokens (default: same as --cost-in)")
+    ap.add_argument("--cost-cache-hit", type=cost_rate, default=None, metavar="USD",
+                    help="price per million reused (cache-hit) input tokens (default: same as --cost-in)")
     ap.add_argument("--api-monitor", action="store_true",
                     help="keep the last requests and their answers in memory for /api-monitor (prompt text, so it is asked for)")
     ap.add_argument("--lazy", action="store_true", help="start the API unloaded; load on first request; a sidecar image encoder is dropped, --vision dynamic stays")

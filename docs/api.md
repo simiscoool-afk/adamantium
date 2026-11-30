@@ -115,12 +115,14 @@ not.
 |---|---|
 | `GET /health` | up, loaded, loading, percent, context, whether a key is wanted, swap state. No key. |
 | `GET /props` | what the server is: version, model and alias, geometry, the flags it was started with |
-| `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures. `?model=` for one model; `?format=prometheus` (or an `Accept: application/openmetrics-text`) answers Prometheus 0.0.4 text instead of JSON |
+| `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures, and — always — the lifetime totals with `cost_usd` and the rates it was computed from. `?model=` for one model; `?format=prometheus` (or an `Accept: application/openmetrics-text`) answers Prometheus 0.0.4 text instead of JSON |
 | `GET /status` | the current or last request, its rate, and the tail of its answer |
 | `GET /slots` | one row per decoding slot: what it holds, what it is doing |
 | `GET /api/logs` | the server's own recent log lines |
 | `GET /api/logs/stream` | the same lines as a Server-Sent Events stream: the backlog, then each new one |
 | `GET /api/state/stream` | the whole `/metrics` snapshot plus `slots`, pushed; what the stats page reads |
+| `POST /api/pricing` | set the per-million rates; a number or `null` each. The server's own page, `application/json` |
+| `POST /api/totals-reset` | close the costing window: counters to zero, the old file kept as `.prev.json`. Needs `totals-file` |
 | `GET /api-monitor` | the request browser — **only with `--api-monitor`**; the page itself needs no key |
 | `GET /api/monitor` | the last 100 requests per model: prompt, answer, reasoning, tool calls. Needs a key |
 | `POST /api/monitor/clear` | forget the finished ones; the server's own page only |
@@ -142,6 +144,25 @@ process, so the reader starts over rather than showing a gap as though it were c
 cursor, `dropped` says so once; the missed lines are gone and the page says that instead of pretending.
 
 A proxy in front of either must not buffer: both send `X-Accel-Buffering: no` for exactly that reason.
+
+## What the counters add up to
+
+`/metrics` reports `totals`: requests served, prompt tokens read, tokens reused from the prefix cache, tokens written,
+and the milliseconds spent on each side. Those four counters are the work the machine has done, and they are what
+`--totals-file` keeps across a restart — a server that has served 40 million tokens should not report zero because it
+was upgraded.
+
+Alongside them, always present, are the prices and the figure they produce: `cost_input_per_million`,
+`cost_output_per_million`, `cost_cache_write_per_million`, `cost_cache_hit_per_million` and `cost_usd`. A prompt is
+billed in two parts — the tokens it read for the first time at the cache-write rate, the ones the cache already held at
+the cache-hit rate — and a cache rate left unset takes the plain input rate, which is what an API without prompt caching
+charges. With no rates configured `cost_usd` is `0.0` rather than absent, because a page reads it unconditionally and
+"not priced" must not look like a missing field. It is also not a bill: it is what the same tokens would have cost from
+a hosted API, at the rates you typed.
+
+`POST /api/pricing` changes the rates on the running server (the server's own page only, `application/json`, and each
+field is a non-negative number or `null` to clear it); `POST /api/totals-reset` closes the window, moving the counters'
+file to `.prev.json` rather than deleting a record of what was spent.
 
 ## What the server keeps about your requests
 
