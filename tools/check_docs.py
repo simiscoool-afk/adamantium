@@ -27,12 +27,13 @@ FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 
 def anchor(heading: str) -> str:
-    """The slug GitHub gives a heading: markup removed, punctuation dropped, spaces to hyphens, letters lowered. Letters
-    of any script are kept, which is why a Chinese heading has a Chinese anchor. A repeated heading takes a `-1` suffix,
+    """The slug GitHub gives a heading: markup removed, punctuation dropped, spaces to hyphens, letters lowered. Word
+    characters of any script are kept, `_` among them: GitHub anchors "Ampere (sm_86)" as `ampere-sm_86`. A repeated heading takes a `-1` suffix,
     which the base slug below already stands for."""
     text = re.sub(r"`([^`]*)`", r"\1", heading)                 # `code` keeps its text
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)        # a link keeps its label
-    text = re.sub(r"[*_~]", "", text)                           # emphasis marks
+    text = re.sub(r"\*\*|__|~~|\*|~", "", text)                 # emphasis; `_` is NOT emphasis here,
+                                             # GitHub anchors "Ampere (sm_86)" as ampere-sm_86
     text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
     return text.strip().lower().replace(" ", "-")
 
