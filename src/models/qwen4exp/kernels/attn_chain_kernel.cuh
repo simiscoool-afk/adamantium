@@ -92,7 +92,9 @@ __device__ __forceinline__ void pf_l2(const void* p, size_t n) {   // n multiple
 #pragma unroll 1
     for (size_t o = 0; o < n; o += 32768) {
         const unsigned sz = (unsigned) (n - o < 32768 ? n - o : 32768);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900   // cp.async.bulk is sm_90+; the prefetch is advisory
         asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(c + o), "r"(sz) : "memory");
+#endif  // prefetch
     }
 }
 

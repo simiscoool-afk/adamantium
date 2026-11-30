@@ -279,6 +279,7 @@ __device__ __forceinline__ float index_key_row(const uint16_t* __restrict__ w, c
 
 // Index key of a closed group: rms_norm(w_idx_k . comp) * norm_w, rotated at the group's first position. A cluster
 // of kKeyBlocks blocks per token splits the projection's rows; block 0 gathers them and finishes the key.
+#if defined(BASALT_HAS_CLUSTERS)   // SPIKE (sm_86/89): this kernel needs thread-block clusters
 __global__ void __cluster_dims__(kKeyBlocks, 1, 1) __launch_bounds__(32 * kKeyRows)
 index_key_kernel(const float* __restrict__ comp_pre, const int32_t* __restrict__ row_of,
                  const int32_t* __restrict__ pos, int ratio, float eps,
@@ -319,6 +320,54 @@ index_key_kernel(const float* __restrict__ comp_pre, const int32_t* __restrict__
         put_idx(o, c, comp_ik, (size_t) row, packed);
     }
 }
+
+#else                        // SPIKE (sm_86/89): no thread-block clusters
+// The same index key without clusters. The cluster existed for warp count, not for communication:
+// kIdxDim = 128 rows want one warp each, 4096 threads, which is more than a block may hold, so the
+// rows went to kKeyBlocks blocks of one token and block 0 gathered them with map_shared_rank. That
+// gather is the concatenation rank * kKeyRows + row == c, i.e. row c itself - so one block per token
+// taking its rows in passes needs only ordinary shared memory.
+//
+// Bitwise the same: the normed sum adds the 128 row partials in warp order in both forms (warp i
+// covers dims 32i..32i+31 either way), and the extra warps this block has beyond the cluster's
+// contribute exact +0.0f to block_sum's total, which is why block_sum is used unchanged.
+__global__ void __launch_bounds__(1024)
+index_key_kernel(const float* __restrict__ comp_pre, const int32_t* __restrict__ row_of,
+                 const int32_t* __restrict__ pos, int ratio, float eps,
+                 const uint16_t* __restrict__ w, const float* __restrict__ norm_w,
+                 const float* __restrict__ freq, uint8_t* __restrict__ comp_ik, bool packed) {
+    const int t = blockIdx.y;      // as above: one block per token, the cluster's blockIdx.y
+    const int row = row_of[t];
+    if (row < 0) return;           // this token closed no group
+    __shared__ float x[kLatent];
+    __shared__ float y[kIdxDim];
+    __shared__ float red[32];
+    for (int i = threadIdx.x; i < kLatent; i += blockDim.x) x[i] = comp_pre[(size_t) t * kLatent + i];
+    __syncthreads();
+    const int warp = threadIdx.x >> 5;
+    for (int c = warp; c < kIdxDim; c += blockDim.x >> 5) {   // 32 warps, 4 rows each here
+        const float p = index_key_row(w, x, c);
+        if ((threadIdx.x & 31) == 0) y[c] = p;
+    }
+    __syncthreads();
+    const float v = threadIdx.x < kIdxDim ? y[threadIdx.x] : 0.f;
+    const float ss = block_sum(v * v, red);
+    const float r = 1.0f / sqrtf(ss / kIdxDim + eps);
+    if (threadIdx.x < kIdxDim) y[threadIdx.x] = v * r * norm_w[threadIdx.x];
+    __syncthreads();
+    if (threadIdx.x < kIdxDim) {
+        const int c = threadIdx.x;
+        float o = y[c];
+        if (c >= kIdxDim - kRopeDim) {
+            const int p = (c - (kIdxDim - kRopeDim)) >> 1;
+            float x0 = y[kIdxDim - kRopeDim + 2 * p], x1 = y[kIdxDim - kRopeDim + 2 * p + 1];
+            rotate_pair(x0, x1, (float) (pos[t] + 1 - ratio), freq[p]);
+            o = (c & 1) ? x1 : x0;
+        }
+        put_idx(o, c, comp_ik, (size_t) row, packed);
+    }
+}
+#endif  // BASALT_HAS_CLUSTERS
 
 // ---- indexer --------------------------------------------------------------------------------------------------
 
@@ -1232,9 +1281,16 @@ namespace {
 // The index keys of the groups the call closed.
 void index_keys(const CompressArgs& a, const float* pre, const int32_t* row_of, const int32_t* pos, int n_tokens,
                 cudaStream_t s) {
+#if defined(BASALT_HAS_CLUSTERS)
     index_key_kernel<<<dim3(kKeyBlocks, n_tokens), 32 * kKeyRows, 0, s>>>(pre, row_of, pos, a.ratio, a.rms_eps, a.w_idx_k,
                                                                           a.idx_k_norm_w, a.rope_freq, a.comp_ik,
                                                                           a.format == CacheFormat::Fp8);
+#else   // one block per token in place of the token's cluster of kKeyBlocks
+    index_key_kernel<<<dim3(1, n_tokens), 1024, 0, s>>>(pre, row_of, pos, a.ratio, a.rms_eps, a.w_idx_k,
+                                                                          a.idx_k_norm_w, a.rope_freq, a.comp_ik,
+                                                                          a.format == CacheFormat::Fp8);
+#endif
+
     check_launch("index_key");
 }
 }  // namespace
