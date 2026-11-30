@@ -60,6 +60,43 @@ class _Nvml:
     def ok(self):
         return self.lib is not None and self.dev is not None
 
+    class Pci(ctypes.Structure):
+        """NVML's nvmlPciInfo_t: the legacy `bus_id` string first, then the numeric addresses, then the
+        widened `bus_id` the v3 call fills. Only the first five fields are read, so the tail is padding."""
+        _fields_ = [("bus_id_legacy", ctypes.c_char * 16), ("domain", ctypes.c_uint), ("bus", ctypes.c_uint),
+                    ("device", ctypes.c_uint), ("pci_device_id", ctypes.c_uint),
+                    ("pci_subsystem_id", ctypes.c_uint), ("bus_id", ctypes.c_char * 32)]
+
+    def bus_id(self):
+        """The card's PCI address as "domain:bus:device.0", e.g. "0000:01:00.0". Two identical cards are
+        told apart by nothing else, and it is what `nvidia-smi` and the OS name the same card by."""
+        p = self.Pci()
+        try:
+            fn = getattr(self.lib, "nvmlDeviceGetPciInfo_v3", None) or self.lib.nvmlDeviceGetPciInfo
+            if fn(self.dev, ctypes.byref(p)) == 0:
+                return f"{p.domain:04x}:{p.bus:02x}:{p.device:02x}.0"
+        except (AttributeError, OSError):
+            pass
+        return None
+
+    def _ull(self, fn, *args):
+        v = ctypes.c_ulonglong()
+        try:
+            return v.value if getattr(self.lib, fn)(self.dev, *args, ctypes.byref(v)) == 0 else None
+        except (AttributeError, OSError):
+            return None
+
+    def throttle(self):
+        """Why the clocks are held down right now, in words — the difference between a card that is slow
+        and a card that has been asked to be slow. `""` when nothing holds it, `None` when NVML cannot say,
+        which is not the same answer and must not be printed as one."""
+        bits = self._ull("nvmlDeviceGetCurrentClocksEventReasons")        # the newer name of the same state
+        if bits is None:
+            bits = self._ull("nvmlDeviceGetCurrentClocksThrottleReasons")
+        if bits is None:
+            return None
+        return ", ".join(name for bit, name in THROTTLE_REASONS if bits & bit)
+
     def _uint(self, fn, *args):
         v = ctypes.c_uint()
         try:
@@ -118,6 +155,9 @@ class _Nvml:
         out["pcie_gen"] = self._uint("nvmlDeviceGetCurrPcieLinkGeneration")        # drops at idle
         out["pcie_gen_max"] = self._uint("nvmlDeviceGetMaxPcieLinkGeneration")
         out["pcie_width"] = self._uint("nvmlDeviceGetCurrPcieLinkWidth")
+        out["sm_clock"] = self._uint("nvmlDeviceGetClockInfo", ctypes.c_uint(1))    # NVML_CLOCK_SM
+        out["mem_clock"] = self._uint("nvmlDeviceGetClockInfo", ctypes.c_uint(2))   # NVML_CLOCK_MEM
+        out["throttle"] = self.throttle()
         rx = self._uint("nvmlDeviceGetPcieThroughput", ctypes.c_uint(1))                 # NVML_PCIE_UTIL_RX_BYTES, KB/s
         tx = self._uint("nvmlDeviceGetPcieThroughput", ctypes.c_uint(0))
         out["pcie_rx_mb"] = rx / 1024.0 if rx is not None else None
@@ -231,7 +271,12 @@ class _Hwmon:
 
 # ------------------------------------------------------------------------------------------------ the sampler
 GPU_KEYS = ("util", "mem_used", "mem_total", "temp", "power", "power_limit", "pcie_gen", "pcie_gen_max", "pcie_width",
-            "pcie_rx_mb", "pcie_tx_mb")
+            "pcie_rx_mb", "pcie_tx_mb", "sm_clock", "mem_clock", "throttle")
+
+# NVML's clock event reasons that hold the clocks down. An idle card's low clocks and a set application clock are
+# deliberately not in here: neither means the card was slowed while it worked.
+THROTTLE_REASONS = ((0x4, "power cap"), (0x8, "hardware slowdown"), (0x10, "sync boost"), (0x20, "thermal"),
+                    (0x40, "hardware thermal"), (0x80, "power brake"))
 SERIES = ("tok_s", "prefill_tok_s_mean")      # series kept as history
 GPU_SERIES = ("util", "power", "temp")         # per-card series kept as history
 
@@ -251,6 +296,7 @@ class Telemetry:
                           "swap_used": None, "swap_total": None, "cpu_temp": None, "ram_temp": None,
                           "disk_read_mb": None}
         self.hist = {k: collections.deque(maxlen=HISTORY) for k in SERIES}
+        self.disk_hist: collections.deque = collections.deque(maxlen=HISTORY)   # MB/s read, the experts' page faults
         self.slot_hist = collections.deque(maxlen=HISTORY)     # per sample: each slot's tok/s
         self.gpus = [(i, g) for i, g in ((i, gpu_factory(i)) for i in dict.fromkeys(gpu_indices or [0])) if g.ok()]
         self.gpu_hist = {i: {k: collections.deque(maxlen=HISTORY) for k in GPU_SERIES} for i, _ in self.gpus}
@@ -264,7 +310,8 @@ class Telemetry:
         first = self.gpus[0][1] if self.gpus else None
         self.names = {i: g.name() for i, g in self.gpus}    # read once: every row of every sample carries it
         self.static = {
-            "gpus": [{"index": i, "name": self.names[i]} for i, _ in self.gpus],
+            "gpus": [{"index": i, "name": self.names[i],
+                     "bus": g.bus_id() if hasattr(g, "bus_id") else None} for i, g in self.gpus],
             "cpu_name": _cpu_name(),
             "cores": (self.ps.cpu_count(logical=False) if self.ps else None) or None,
             "threads": os.cpu_count(),
@@ -336,6 +383,7 @@ class Telemetry:
             self.now = s
             for k in SERIES:
                 self.hist[k].append(_r2(s.get(k)))
+            self.disk_hist.append(_r2(s.get("disk_read_mb")))
             if "slot_tok_s" in s:
                 self.slot_hist.append([_r2(v) for v in s.get("slot_tok_s") or []])
             for g in s["gpus"]:
@@ -352,6 +400,8 @@ class Telemetry:
     def snapshot(self):
         with self.lock:
             now = {k: v for k, v in self.now.items() if k not in SERIES and k != "slot_tok_s"}
+            # the rate alone cannot say whether the box is reading in bursts or steadily, and only bursts hurt
+            now["disk_hist"] = list(self.disk_hist)
             hist = {k: list(v) for k, v in self.hist.items()}
             # one series per slot, oldest first; a sample from before a slot existed is None
             n = max((len(x) for x in self.slot_hist), default=0)
