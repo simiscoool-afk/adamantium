@@ -19,6 +19,19 @@ Basalt scores a model against a full-precision reference on the same text, throu
   prompt across cards; those are measured separately ([Flash-Next prefill](qwen38-flash-next.md#prefill)).
 - **Determinism:** two runs of one build match row for row, with the tiers pinned (see [greedy identity](#greedy-identity)).
 
+## What CI can check, and what only a card can
+
+The gate's **arithmetic** is under test in CI: `src/program/quality_suite.cpp` — the safetensors reference reader, the
+engine's `score=` / `score_top=` row parser, and the KLD, top-1, PPL-ratio and bootstrap-error figures a report prints —
+is covered by `quality_suite_test`, which runs under `ctest -L cpu` on every push, including on the GPU-less runners,
+because none of that code touches CUDA. A wrong formula in a mean, a row misaligned by one against its reference, or a
+leftover bucket dropped from the sum then fails the push, instead of surfacing months later inside a hand-run gate.
+
+What CI cannot do is produce a **score**: a run needs the engine, a pack and a reference, and this fork does not have
+the reference (see [the BF16 reference](#the-bf16-reference)). The honest state is therefore: the ruler is calibrated
+and tested, the measurement has not been taken. Wiring `basalt-bench --quality` to the suite is a separate change, and
+until someone runs it on a card, no number in this repository is a quality result.
+
 ## The BF16 reference
 
 Every score is against the original model in BF16:

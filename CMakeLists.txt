@@ -1100,6 +1100,17 @@ target_link_libraries(ppl_gate_test PRIVATE engine_session warnings)
 basalt_embed_manifest(ppl_gate_test)
 basalt_cpu_test(NAME ppl_gate_test COMMAND ppl_gate_test)
 set_tests_properties(ppl_gate_test PROPERTIES TIMEOUT 60)
+
+# The quality gate's arithmetic: the safetensors reference reader, the engine's `score=`/`score_top=` row
+# parser, and the KLD / top-1 / PPL-ratio / bootstrap-error figures the report prints. CPU on purpose — the
+# numbers a run reports are computed here, so a wrong formula must fail a test that CI runs, not a gate
+# someone runs by hand on a card months later.
+add_executable(quality_suite_test tests/program/quality_suite_test.cpp src/program/quality_suite.cpp)
+target_include_directories(quality_suite_test PRIVATE src/program include)
+target_link_libraries(quality_suite_test PRIVATE platform warnings)
+basalt_embed_manifest(quality_suite_test)
+basalt_cpu_test(NAME quality_suite_test COMMAND quality_suite_test)
+set_tests_properties(quality_suite_test PROPERTIES TIMEOUT 60)
 add_executable(multi_gpu_plan_test tests/program/multi_gpu_plan_test.cpp)
 target_link_libraries(multi_gpu_plan_test PRIVATE engine_session warnings)
 basalt_embed_manifest(multi_gpu_plan_test)
