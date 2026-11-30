@@ -27,7 +27,10 @@ class PageContract(unittest.TestCase):
         self.engine = MockEngine(tok, "Hi.")
         self.engine.conversation = {"parked": 2, "bytes": 5, "evictions": 1, "refused": 3, "restored": 9, "restored_ms": 1.5}
         self.svc = Service(self.engine, tok, ChatTemplate.from_file(TEMPLATE))
-        self.m = self.svc.metrics()
+        # the frame the page actually receives. Upstream's metrics() always carries the slot table and
+        # experts_map; here they travel only on the stream (GET /metrics keeps its published key set, and a
+        # test of its own), so the contract has to be checked against the request the page makes.
+        self.m = self.svc.metrics(include_slots=True)
 
     def reads(self, var, text=APP_JS):
         return set(re.findall(rf"\b{var}\.([a-z_]+)", text))

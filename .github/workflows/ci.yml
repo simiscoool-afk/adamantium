@@ -55,6 +55,10 @@ jobs:
         run: python -m pip install -r requirements-test.txt pytest
       - name: Server tests
         run: python -m pytest serve/tests -q -n auto
+      # the page's log parser is shared by the two panels and is tested against the byte framing the
+      # server sends; pytest does not collect a .cjs file, so without this step it never runs
+      - name: Web log stream (node)
+        run: node serve/tests/test_web_logs.cjs
       - name: Tool tests
         run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_serve_launcher.py tools/test_tokenizer.py -q
       - name: Converter tests
