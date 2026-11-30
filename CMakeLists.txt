@@ -3,7 +3,11 @@ cmake_minimum_required(VERSION 3.24)
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES 89 CACHE STRING "CUDA architectures" FORCE)
 endif()
-project(basalt VERSION 0.3.5 LANGUAGES C CXX CUDA)
+project(basalt VERSION 1.0.0 LANGUAGES C CXX CUDA)
+# A pre-release marker cannot live in project(VERSION) - CMake wants numbers there - so it rides in as a
+# suffix and lands in the generated header. Empty it to cut the real 1.0.0; docs/versioning.md says when
+# that is allowed to happen (parity with the upstream model support this fork exists to reach on Ampere).
+set(BASALT_VERSION_SUFFIX "-beta" CACHE STRING "pre-release marker appended to the reported version")
 # The version reaches the code as a generated header (build/include/basalt/version.hpp), never as a compile
 # definition: a definition is part of every file's command line, so bumping it rebuilds the entire engine for a
 # release that changed no C++. cmake/version.hpp.in says where the header may be included.
