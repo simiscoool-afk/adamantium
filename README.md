@@ -1,43 +1,76 @@
 # Adamantium
 
-Adamantium is a fork of
-[Basalt](https://github.com/jesdga95/basalt), the local inference engine for the
-**Qwen3.8-Flash-Next** mixture-of-experts model, itself based on Strata. It targets NVIDIA Ada
-Lovelace (RTX 40-series, sm_89) and Ampere (RTX 30-series, sm_86) GPUs. The Ada work came from
-the fork this one continues; Ampere is where this fork runs, and its test record — thin, but
-measured — is in [Ada execution and validation](docs/precision/ada.md).
+Adamantium is a local inference engine for the **Qwen3.8-Flash-Next** mixture-of-experts model. It is a fork of
+[Basalt](https://github.com/jesdga95/basalt) — which is itself a fork of
+[Strata](https://github.com/Niko1221/Strata) — retargeted at NVIDIA Ada Lovelace (RTX 40-series, sm_89) and Ampere
+(RTX 30-series, sm_86). Experts that do not fit in VRAM live in system RAM, and optionally on a second GPU used as a
+peer expert tier, so a large MoE model runs on one workstation behind an OpenAI- and Anthropic-compatible API.
 
-> **Status: early development.** The Ada port builds and passes its Linux test
-> suite on an RTX 4090 — those are [nixcat-dev](https://github.com/nixcat-dev)'s
-> runs, inherited with the Adamant line. This fork has no Ada card, so no Ada
-> number here has been repeated since it was written. What it does run is Ampere:
-> `sm_86` serves the model daily on a 3080 Ti and a 3060. Numerical quality and
-> headline performance are open gates on both — see
-> [Ada execution and validation](docs/precision/ada.md). The
-> performance numbers below are development runs on one card, not the
-> maintainer's headline numbers. Expect breakage; flags, defaults and the pack
-> layout can still change. Linux and Windows platform support is retained as a
-> port requirement.
+The Ada work came from [Adamant](https://github.com/nixcat-dev/adamant), the port this project continues. Ampere is
+where it is used: `sm_86` serves the model daily on an RTX 3080 Ti and a 3060. Every number below says who measured it,
+on what card, and whether it has been repeated since.
 
-Experts that do not fit in VRAM live in system RAM, and optionally on a second GPU used as a peer expert tier.
-A large MoE model runs on one workstation, behind an OpenAI- and Anthropic-compatible API.
+> **Status: early development.** The Ada port builds and passes its Linux test suite on an RTX 4090 — those are
+> [nixcat-dev](https://github.com/nixcat-dev)'s runs, inherited with the Adamant line. This fork has no Ada card, so no
+> Ada number here has been repeated since it was written. On Ampere the test suite now runs here (175 of 187, below),
+> but numerical quality and headline performance are open gates on **both** architectures: neither has a PPL/KLD run
+> against the BF16 reference. Expect breakage; flags, defaults and the pack layout can still change. Linux and Windows
+> platform support is retained as a port requirement.
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The web UI while a reply streams" width="720"></p>
 
 **Help wanted:** have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+Two cards, any architecture, would close the quality gates that everything else here is waiting on.
+
+## What this fork changes
+
+Upstream builds for Blackwell-class cards — every performance number it publishes is an RTX 5090. This fork takes the
+opposite position: Blackwell-only paths are not carried, and the hardware it is checked against is Ampere.
+
+The list below is the short version of [0.3.4](docs/changelog/0.3.4.md) and [0.3.5](docs/changelog/0.3.5.md).
+
+**What a client is told when something goes wrong.** A wrong API key, a refused `Host` or a body the server will not
+parse now arrives as *that* answer rather than a generic 500; `content` is a string again, with `null` kept for the one
+message OpenAI says means a tool call; the refusals worth retrying say when in `Retry-After` and the ones that will not
+change by waiting say nothing; an Anthropic error comes in Anthropic's envelope whether or not the client asked to
+stream; and an engine that has died stops blaming your prompt — a closed pipe is a 503 that restarts it, not a 400
+about your request. What each status means to a client is a page of its own: [the HTTP interface](docs/api.md).
+
+**Stopping.** A stop that lands while weights are loading ends the server and the engine together (it used to kill the
+server alone and leave the engine holding the cards), and a stop that lands mid-reply lets the reply finish first.
+
+**Serving.** llama.cpp's `/tokenize` and `/detokenize`, so a tokenizer can be driven over HTTP; a model that dies on
+the way up stops being re-launched by every request that arrives; `--api-key-file FILE` keeps the key out of `ps`; a
+base URL ending in `/v1` works with Anthropic clients.
+
+**Taken from newer Basalt, ported rather than merged.** The request monitor at `/api-monitor` and Prometheus text on
+`/metrics`. Both are described where they live: [`--api-monitor`](docs/running.md#the-stats-page) and
+[the API table](docs/api.md).
+
+**Rules this fork keeps.** [Release numbers](docs/versioning.md) stay on the upstream line the tree is built on, so a
+tag here can never collide with one upstream used. Docs are [English only](CONTRIBUTING.md). Interfaces — binaries,
+pack format, flags, metric names — are never renamed. And commit history is not rewritten: see
+[Credits](#credits).
 
 ## Requirements
 
 - Linux x86-64 with AVX2 (AVX-512 is used when present), or Windows 10 1903+ x64 ([platforms](docs/platforms.md)).
-- An NVIDIA Ada Lovelace (compute capability 8.9) or Ampere (8.6) GPU with CUDA 13. Ampere is not
-  yet validated: the sm_86 build compiles, but parity, quality and performance on Ampere are still
-  to be measured.
-- CMake 3.24 or newer, GCC 13 or newer (Linux), Python 3.10 or newer, and enough system RAM for the experts that do not fit in VRAM.
+- An NVIDIA Ada Lovelace (compute capability 8.9) or Ampere (8.6) GPU with CUDA 13. Ampere is in scope and now has a
+  test record — [175 of 187 checks pass on sm_86](#measured-on-ampere) — but parity, quality and performance there are
+  still open. Ada is built and tested upstream, not here.
+- CMake 3.24 or newer, GCC 13 or newer (Linux), Python 3.10 or newer, and enough system RAM for the experts that do not
+  fit in VRAM.
 
 ## Quick start
 
+Prebuilt archives for each release are on [Releases](https://github.com/simiscoool-afk/adamantium/releases) — Linux
+`.tar.gz` and Windows `.zip`, built by CI, containing the four binaries. A model pack is not included; download one
+below.
+
+To build the current tree:
+
 ```sh
-git clone <adamantium remote> && cd adamantium
+git clone https://github.com/simiscoool-afk/adamantium && cd adamantium
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j                  # bin/basalt, bin/basalt-bench, bin/basalt-probe, bin/basalt-vision
 pip install -r requirements.txt
@@ -49,19 +82,18 @@ tests Ninja. Either way the binaries land in `bin/`: a multi-config generator us
 put `data/` out of place and left `basalt serve` looking for its Python package one directory too low, and a bare
 `cmake --build build` now builds Release instead of Debug.
 
-The build targets sm_89 by default and also builds for sm_86; `-DCMAKE_CUDA_ARCHITECTURES`
-accepts `86`, `89` or `86;89`, and anything else is refused. The toolchain and test invocations
-used for the results below are in [Ada execution and validation](docs/precision/ada.md), which
-also lists what is still open on Ampere.
+The build targets sm_89 by default and also builds for sm_86; `-DCMAKE_CUDA_ARCHITECTURES` accepts `86`, `89` or
+`86;89`, and anything else is refused. The toolchain and test invocations behind the results below are in
+[Ada execution and validation](docs/precision/ada.md), which also lists what is still open on Ampere.
 
-The binary and file-format names stay `basalt` and `.basalt`, and so does everything built on
-them: `basalt_config.json`, the command-line flags, the `basalt_*` metric names on `/metrics`, and
-`basalt.version` in `/props`. The packs are the same files Basalt reads. Those names are interfaces,
-not branding — packs already on disk, scripts already written and dashboards already graphed would
-all break for a rename nobody asked for. Adamantium is the project, not a new format.
+The binary and file-format names stay `basalt` and `.basalt`, and so does everything built on them:
+`basalt_config.json`, the command-line flags, the `basalt_*` metric names on `/metrics`, and `basalt.version` in
+`/props`. The packs are the same files Basalt reads. Those names are interfaces, not branding — packs already on disk,
+scripts already written and dashboards already graphed would all break for a rename nobody asked for. Adamantium is the
+project, not a new format.
 
-Put your settings in `basalt_config.json`: the `models` list names the packs, and each entry's own `gpu` and `kv` win over the
-top-level `engine` block ([models and the router](docs/configuration/models.md)):
+Put your settings in `basalt_config.json`: the `models` list names the packs, and each entry's own `gpu` and `kv` win
+over the top-level `engine` block ([models and the router](docs/configuration/models.md)):
 
 ```json
 {
@@ -79,28 +111,45 @@ bin/basalt serve --config basalt_config.json
 The server listens on 127.0.0.1. Every setting: [configuration](docs/configuration/index.md). More examples:
 [example configurations](docs/configuration/examples.md).
 
+## What the server answers
+
+`/v1/chat/completions` (OpenAI: tools, streaming, images), `/v1/messages` and `/v1/messages/count_tokens`
+(Anthropic), `/v1/responses`, and llama.cpp's `/tokenize` and `/detokenize`; plus `/v1/models`, `/health`, `/status`,
+`/slots`, `/metrics` — JSON by default, `?format=prometheus` for a scrape — `/api/logs`, `/api/state/stream` and
+`/api/logs/stream` (the two Server-Sent Events feeds the web page reads, so its panels cannot disagree with each
+other), and the page itself at `/`. Every route, every status and what each one means to a client:
+[the HTTP interface](docs/api.md).
+
+Two things worth knowing before you expose it. It binds to localhost and expects to sit behind something you trust;
+and it keeps nothing about your requests in memory unless you start it with `--api-monitor`.
+
+## Measured on Ampere
+
+This fork's own hardware. CI has no GPU — its test step is `ctest -L cpu`, which leaves 104 `gpu`-labelled tests
+unrun — so the suite was run on the serving box directly: an RTX 3080 Ti and a 3060, with the production server holding
+most of both cards. **175 of 187 checks passed.** Eleven of the twelve failures are the card being full (`out of memory`
+at `cudaMalloc`), and one, `prefill_hc_up_mix_test`, is unexplained and stays open until it can run with a card to
+itself. Nothing is claimed as cleared that has not been. Details, including what is still not measured at all, in
+[Ada execution and validation](docs/precision/ada.md#the-suite-on-sm_86-first-run).
+
 ## Measured on Ada
 
-Inherited measurements: [nixcat-dev](https://github.com/nixcat-dev) took them on an
-RTX 4090 while building the Adamant port. This fork has no Ada hardware, so they are
-quoted rather than repeated, and nothing here says what today's build does on that
-card. See [Ada execution and validation](docs/precision/ada.md) for what is verified
-and where.
+Inherited measurements: [nixcat-dev](https://github.com/nixcat-dev) took them on an RTX 4090 while building the Adamant
+port. This fork has no Ada hardware, so they are quoted rather than repeated, and nothing here says what today's build
+does on that card. See [Ada execution and validation](docs/precision/ada.md) for what is verified and where.
 
-Development measurements, not the maintainer's headline runs: one RTX 4090 at a
-**450 W** power limit, the GSQ-RCO IQ3_S pack converted with `tools/convert`,
-int8 KV, expert cache auto — all experts held in 17.4 GiB of VRAM and 29.4 GiB of
-page-locked RAM, none read from the SSD.
+Development measurements, not the maintainer's headline runs: one RTX 4090 at a **450 W** power limit, the GSQ-RCO
+IQ3_S pack converted with `tools/convert`, int8 KV, expert cache auto — all experts held in 17.4 GiB of VRAM and
+29.4 GiB of page-locked RAM, none read from the SSD.
 
 A measured comparison against Strata, across three fixtures and two prompt lengths, is documented in
 [the comparison report](docs/benchmarks/strata-comparison.md). [nixcat-dev](https://github.com/nixcat-dev) took it
 under the previous name; that page and its results file keep the name the build ran under, because relabelling a
 measurement is how a result stops being evidence.
 
-`basalt-bench` fixtures, MTP drafter off → on: conv 115 → 190, struct 116 → 372,
-prose 116 → 169 tok/s (draft acceptance 69%, 94%, 60%). The spread is drafting
-acceptance per content, not engine speed. No accuracy-reducing option is enabled
-(`--route-tail-skip`, `--route-prior`, `--relaxed-drafting` are off).
+`basalt-bench` fixtures, MTP drafter off → on: conv 115 → 190, struct 116 → 372, prose 116 → 169 tok/s (draft
+acceptance 69%, 94%, 60%). The spread is drafting acceptance per content, not engine speed. No accuracy-reducing option
+is enabled (`--route-tail-skip`, `--route-prior`, `--relaxed-drafting` are off).
 
 ## Models
 
@@ -115,19 +164,18 @@ acceptance per content, not engine speed. No accuracy-reducing option is enabled
 
 All models compared: [models](docs/models/index.md).
 
-On Ada the NVFP4 packs run through the integer MMQ path rather than native FP4
-tensor instructions, so their numerics differ from a Blackwell run; the IQ3_S,
-Q4_K and Q5_K formats use the same kernels. `Qwen3.8-FN-UD-IQ4_XS` — the
-prebuilt pack in the quick start — is the recommended starting point on a 24 GB
-card; the precision numbers above were measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S`
-quant, which is built locally from a GGUF, drafter included
+On Ada the NVFP4 packs run through the integer MMQ path rather than native FP4 tensor instructions, so their numerics
+differ from a Blackwell run; the IQ3_S, Q4_K and Q5_K formats use the same kernels. `Qwen3.8-FN-UD-IQ4_XS` — the
+prebuilt pack in the quick start — is the recommended starting point on a 24 GB card; the precision numbers above were
+measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S` quant, which is built locally from a GGUF, drafter included
 ([model file](docs/model-file.md), [precision on Ada](docs/precision/ada.md)).
 
 ## Documentation
 
-- **Run:** [running](docs/running.md), [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md),
-  [sampling](docs/configuration/sampling.md), [image sources](docs/configuration/image-sources.md),
-  [diagnostics](docs/configuration/diagnostics.md), [basalt-probe](docs/probe.md), [platforms](docs/platforms.md).
+- **Run:** [running](docs/running.md), [the HTTP interface](docs/api.md), [configuration](docs/configuration/index.md),
+  [models and the router](docs/configuration/models.md), [sampling](docs/configuration/sampling.md),
+  [image sources](docs/configuration/image-sources.md), [diagnostics](docs/configuration/diagnostics.md),
+  [basalt-probe](docs/probe.md), [platforms](docs/platforms.md).
 - **Models:** [models](docs/models/index.md), [Flash-Next](docs/models/qwen38-flash-next.md),
   [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md).
 - **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality.md).
@@ -139,15 +187,19 @@ quant, which is built locally from a GGUF, drafter included
 - [Basalt](https://github.com/jesdga95/basalt), by [Jesús Gulfo](https://github.com/jesdga95): the engine this is
   forked from (MIT). His copyright is the one in [LICENSE](LICENSE); this fork adds to it, it does not replace it.
 - [Strata](https://github.com/Niko1221/Strata), by [Niko1221](https://github.com/Niko1221): the project Basalt forks (MIT).
-- [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this project continues, and where the `sm_89` work comes from. Adamantium is its successor under a new name, not a replacement of its authorship.
-- Everyone the history names. At `main` on 2026-11-30: **2,834 commits by 162 authors** (173 name-and-email
-  identities), of which 174 are this line's own — 82 nixcat-dev, 62 simiscoool-afk, 24 `adamantium`, 5
+- [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this
+  project continues, and where the `sm_89` work comes from. Adamantium is its successor under a new name, not a
+  replacement of its authorship.
+- Everyone the history names. At `main` on 2026-11-30: **2,841 commits by 162 authors** (173 name-and-email
+  identities), of which 181 are this line's own — 82 nixcat-dev, 69 simiscoool-afk, 24 `adamantium`, 5
   `adamantium-port`, 1 vermont05. Reproduce it with `git shortlog -sne` and
   `git rev-list --count main ^basalt/main`; those numbers are what the commands printed on that date, not a
   figure to keep in sync by hand.
   Every upstream commit is still here under the author who wrote it, and merge commits are kept rather than
   squashed away. GitHub's contributor strip beside this README is generated from that history; nothing here
-  rewrites or drops it, because a fork's first debt is to the commits it was built on.
+  rewrites or drops it, because a fork's first debt is to the commits it was built on. This repository is also
+  deliberately **not** detached from the network it came from: detaching is what would make that strip forget
+  the people above.
 - [Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next): the model. The packs are under the [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE), not Basalt's MIT license.
 - [unsloth](https://huggingface.co/unsloth): the UD and Q8_0 GGUFs the packs are built from.
 - IST Austria DAS Lab: the GSQ-RCO quants; please cite [GSQ](https://arxiv.org/abs/2604.18556) and [RCO](https://arxiv.org/abs/2605.00649).
