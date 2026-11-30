@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import select
 import socket
@@ -495,15 +496,83 @@ def make_handler(target: Service | Router):
             if (path.startswith("/v1/") or
                     path in ("/models/load", "/models/unload", "/tokenize", "/detokenize")) and self._foreign_page():
                 return
-            if path in ("/unload", "/load", "/api/monitor/clear") and not self._control_body():
+            if path in ("/unload", "/load", "/api/monitor/clear", "/api/totals-reset") and not self._control_body():
                 return
             # own page and JSON only: a form POST from any site must not control the model
             if path in ("/unload", "/load") and not self._own_page("the model can be loaded or unloaded"):
+                return
+            if path == "/api/pricing" and not self._own_page("pricing can be changed"):
+                return
+            if path == "/api/totals-reset" and not self._own_page("totals can be reset"):
                 return
             if path == "/api/monitor/clear" and not self._own_page("the request monitor can be cleared"):
                 return
             if path == "/api/monitor/clear" and not monitor.ENABLED:
                 self._json(404, {"error": {"message": "not found"}})
+                return
+            if path == "/api/pricing":                          # the prices the cost figure is computed from
+                shown = router.shown()
+                try:                                            # this control sits above the generation paths and
+                    if self._chunked():                         # reads its own body: _control_body() drains one for
+                        raw = self._read_chunked(CONTROL_BODY_MAX)   # the routes that ignore theirs, and this one
+                    else:                                       # would rather not be drained
+                        size = int(self.headers.get("Content-Length", "0"))
+                        if not 0 <= size <= CONTROL_BODY_MAX:
+                            self._json(413, {"error": {"message": "a pricing body is limited to 64 KiB"}})
+                            return
+                        raw = self.rfile.read(size)
+                    req = json.loads(raw or b"{}")
+                except BadBody as e:
+                    self._json(e.status, {"error": {"message": f"pricing request: {e}"}})
+                    return
+                except (OSError, ValueError):
+                    self._json(400, {"error": {"message": "send a JSON object of price fields"}})
+                    return
+                if not isinstance(req, dict):
+                    # answered here, not raised: a ValueError in this layer normally means the engine's ERR line, and
+                    # a malformed price is nothing of the sort — see the note on _json
+                    self._json(400, {"error": {"message": "send a JSON object of price fields"}})
+                    return
+                updates = {}
+                for field in ("cost_input_per_million", "cost_output_per_million",
+                              "cost_cache_write_per_million", "cost_cache_hit_per_million"):
+                    if field not in req:
+                        continue
+                    v = req[field]
+                    if v is not None:
+                        if isinstance(v, bool) or not isinstance(v, (int, float)):
+                            self._json(400, {"error": {"message": f"{field}: a number or null"}})
+                            return
+                        if not math.isfinite(v):
+                            self._json(400, {"error": {"message": f"{field}: a finite number or null"}})
+                            return
+                        if v < 0:
+                            self._json(400, {"error": {"message": f"{field}: a non-negative number or null"}})
+                            return
+                    updates[field] = float(v) if v is not None else None
+                from serve.totals import totals_with_cost
+                with shown.status_lock:
+                    for attr, val in updates.items():
+                        setattr(shown, attr, val)
+                    if shown.totals_path:
+                        shown._save_totals()                    # the price the counters are saved at, not just in RAM
+                    totals = {"since": int(shown.started_at), "requests": shown.requests_done, **shown.totals}
+                    totals_with_cost(totals, shown.cost_input_per_million, shown.cost_output_per_million,
+                                     shown.cost_cache_write_per_million, shown.cost_cache_hit_per_million)
+                self._json(200, {"status": "ok", "changed": list(updates), "totals": totals})
+                return
+            if path == "/api/totals-reset":                     # close a costing window; the file is kept, not deleted
+                shown = router.shown()
+                if not shown.totals_path:
+                    self._json(400, {"error": {"message": "no totals file configured"}})
+                    return
+                from serve.totals import totals_reset_file
+                with shown.status_lock:
+                    prev = totals_reset_file(shown.totals_path)
+                    shown.totals = {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
+                    shown.requests_done = 0
+                    shown.started_at = time.time()
+                self._json(200, {"status": "ok", "previous": str(prev) if prev else None})
                 return
             if path == "/api/monitor/clear":                    # it holds prompt and answer text, so this machine only
                 self._json(200, clear_monitor(router.services))

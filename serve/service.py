@@ -140,6 +140,12 @@ class Service:
         self.last_timings = None                         # last request's timings
         self.last_request_at = None                      # last request start or finish
         self.started_at = time.time()
+        # lifetime counters and their prices: server.py sets these from --totals-file and --cost-* and then calls
+        # load_totals(). Defaults are a server that counts since its own start and does not put a price on it.
+        self.totals_path = None
+        self.cost_input_per_million = self.cost_output_per_million = 0.0
+        self.cost_cache_write_per_million = self.cost_cache_hit_per_million = None
+        self._totals_broken = False
         self.status_lock = threading.Lock()
         self.monitor = Monitor(self)   # the last requests and their answers, on /api-monitor
         from serve.prometheus import PromStats   # imported here: a server nobody scrapes pays nothing for it
@@ -666,6 +672,9 @@ class Service:
             decoding = any(st.get("first_token") is not None for st, _ in self.live_reqs.values())
             hist = list(self.history)
             totals = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
+            from serve.totals import totals_with_cost      # what the same work would have cost from an API
+            totals_with_cost(totals, self.cost_input_per_million, self.cost_output_per_million,
+                             self.cost_cache_write_per_million, self.cost_cache_hit_per_million)
         busy = bool(s.get("busy"))
         if self.loading:
             state = "loading"
@@ -705,6 +714,60 @@ class Service:
             out["slots"] = self.slot_table()[0]        # is a published contract (docs/api.md) with a test on it
             out["experts_map"] = getattr(getattr(self.engine, "console", None), "map", None)
         return out
+
+    def load_totals(self, pricing_cli: set | None = None) -> None:
+        """Read the saved lifetime counters and prices on startup; a no-op without --totals-file.
+
+        Called once by server.py, after `totals_path` and the `cost_*` attributes are set. A price given on the command
+        line wins over the file, because the person typing it is the one looking at the answer right now; a price set
+        earlier through POST /api/pricing is restored, so a restart does not silently reprice the work.
+        """
+        if not self.totals_path:
+            return
+        from serve.totals import totals_add_saved, totals_load_file
+        saved = totals_load_file(self.totals_path)
+        if not saved:
+            return
+        with self.status_lock:
+            snap = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
+            merged = totals_add_saved(snap, saved)
+            for k in ("prompt", "reused", "written", "prompt_ms", "decode_ms"):
+                if k in merged:
+                    self.totals[k] = merged[k]
+            if "requests" in merged:
+                self.requests_done = merged["requests"]
+            if "since" in merged:
+                self.started_at = merged["since"]      # the window covers every start the file remembers
+        for field, flag in (("cost_input_per_million", "cost_in"), ("cost_output_per_million", "cost_out"),
+                            ("cost_cache_write_per_million", "cost_cache_write"),
+                            ("cost_cache_hit_per_million", "cost_cache_hit")):
+            if flag in (pricing_cli or set()):
+                continue
+            v = saved.get(field)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                setattr(self, field, float(v))
+
+    def _save_totals(self) -> None:
+        """Write the lifetime counters after a finished request; call with status_lock held.
+
+        One failed write is enough: a directory that will not take the file is not going to change its mind between
+        requests, and a warning per request would bury the log that explains why.
+        """
+        if not self.totals_path or self._totals_broken:
+            return
+        from serve.totals import totals_with_cost, totals_write_file
+        try:
+            snap = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
+            totals_with_cost(snap, self.cost_input_per_million, self.cost_output_per_million,
+                             self.cost_cache_write_per_million, self.cost_cache_hit_per_million)
+            # the raw rates, not the resolved ones: a null cache rate means "same as input" and must reload as null
+            snap["cost_cache_write_per_million"] = self.cost_cache_write_per_million
+            snap["cost_cache_hit_per_million"] = self.cost_cache_hit_per_million
+            totals_write_file(self.totals_path, snap)
+        except OSError as e:
+            if not self._totals_broken:
+                self._totals_broken = True
+                print(f"[server] warning: could not write totals to {self.totals_path}: {e}", flush=True)
 
     def prom_snapshot(self) -> dict:
         """Thread-safe snapshot of the Prometheus counters and latency histograms."""
@@ -1451,6 +1514,7 @@ class Service:
                                              ("prompt_ms", last.get("prompt_ms") or 0.0),
                                              ("decode_ms", last.get("decode_ms") or 0.0)):
                                 self.totals[key] += add
+                            self._save_totals()           # the counters outlive this process when a file is configured
                             if st.get("slot") is not None:
                                 self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),
                                                               "accepted": last.get("drafts_accepted"), "at": time.time()}

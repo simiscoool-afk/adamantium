@@ -350,6 +350,22 @@ def main() -> int:
     for c in cfgs:
         c["shared_items"], c["name_width"] = shared, width
     services = [build_model(m[0], cfg, logs, multi, known) for m, cfg in zip(settings, cfgs)]
+    from serve.totals import totals_path_for_model, totals_path_of
+    pricing_cli = getattr(a, "pricing_cli", set())
+    owner: dict[str, str] = {}
+    for s in services:                        # one price list for the server: it describes the API being imitated,
+        s.cost_input_per_million = a.cost_in  # not the model, and POST /api/pricing changes it for the shown model
+        s.cost_output_per_million = a.cost_out
+        s.cost_cache_write_per_million = a.cost_cache_write
+        s.cost_cache_hit_per_million = a.cost_cache_hit
+        s.totals_path = totals_path_of(a.totals_file, a.config)
+        if s.totals_path and multi:           # two models in one file would double-count each other's tokens
+            s.totals_path = totals_path_for_model(s.totals_path, s.model)
+            if s.totals_path in owner:
+                fail(f"--totals-file: models {owner[s.totals_path]!r} and {s.model!r} would share "
+                     f"{s.totals_path}; their names differ only in characters the file name drops")
+            owner[s.totals_path] = s.model
+        s.load_totals(pricing_cli)
     check_models(services)
     router = Router(services)
     svc = router.front

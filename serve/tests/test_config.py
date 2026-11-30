@@ -36,6 +36,7 @@ from serve.config import (  # noqa: E402
     split_engine_extras,
     vision_setting,
     video_tokens,
+    cost_rate,
 )
 from serve.engine.flags import flag_value  # noqa: E402
 from serve.security import exposed_without_key  # noqa: E402
@@ -511,6 +512,8 @@ class EveryOption(unittest.TestCase):
             return "1"
         if act.type is video_tokens:
             return 1024
+        if act.type is cost_rate:                         # --cost-*: a price, so a number, and not the default
+            return 0.5
         if act.type is float:
             return 0.25
         if act.dest in SAMPLING_KEYS:                      # the model file's checks apply
