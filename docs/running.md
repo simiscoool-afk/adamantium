@@ -51,23 +51,34 @@ read the vision projector inside it.
 
 ## The stats page
 
-The server's address serves a page, updated every second from `/metrics`, `/slots` and `/api/logs`: GPU load, power, VRAM and temperature,
-RAM and disk, decode and prefill rates with 60 s charts, slots, the newest requests, and the console lines.
+The server's address serves a page. It reads `/api/state/stream` and `/api/logs/stream` rather than polling: one pushed
+snapshot shared by every open tab, and a log tail that carries its own cursor. Six tabs cost one metrics build a second,
+and the panels cannot disagree with each other the way four independent polls can.
+
+Along the top: decode and prefill rates with 60 s charts, and the expert map — where the experts are, by tier. Below it,
+four tabs. **Requests**: the queue, the recent requests with their endpoint and rate, tokens per request, the best run
+since the server started, the conversation cache, session totals. **Slots**: each engine slot's own request, context
+fill, cache reuse and draft acceptance. **Hardware**: per card — load, power, temperature, VRAM, PCIe link and traffic —
+then CPU, RAM and disk. **Logs**: the console lines as they arrive. The footer ticks the newest line and the totals.
 
 Start the server with `--api-monitor` and `/api-monitor` adds a request browser: the last 100 calls per model with
 their prompt, answer, reasoning and tool calls, side by side. It is a flag rather than a feature you get, because
 what it keeps is what people asked your model and what it said back — held in RAM, served to whoever has the API key,
 and gone when the server restarts.
 
-Three quiet figures sit in it, each from `/metrics`:
+Three figures worth knowing where to find, all from the same snapshot:
 
-- `N chats cached · X GiB` at the right of the Speed footer: the conversations parked in RAM (`conversation`: `parked`,
-  `bytes`, `evictions`, and the last restore's `restored` tokens and `restored_ms`, in the tooltip). The server reads them
-  from the engine's `conversation cache:` lines and clears them when the engine unloads, sleeps or restarts. A model that
-  prints no line when it parks (DeepSeek) shows them after its first restore, without evictions.
-- `N requests served · M tokens written` under the Slots table (`totals`: requests, prompt, reused and written tokens, prompt
-  and decode time since the server started; the rest in the tooltip).
-- The header word reads `Thinking`, `Answering` or `Tool call` (`live.phase`) while exactly one request runs.
+- **Conversation cache**, in the Requests tab: chats parked in RAM and their bytes, evictions, and the last restore's
+  tokens and milliseconds (`conversation`: `parked`, `bytes`, `evictions`, `restored`, `restored_ms`). The block appears
+  once there is something to say. A `Parking refused` row shows only when the engine reports refusals — a build that
+  never reports one shows no row rather than a zero a reader would take for "none happened". The server reads these from
+  the engine's `conversation cache:` lines and clears them when the engine unloads, sleeps or restarts; a model that
+  parks without printing a line (DeepSeek) shows them after its first restore, without evictions.
+- **Totals**, in the same tab and again in the footer: requests served, prompt tokens read, tokens reused from cache and
+  written, and the time spent reading and generating since the server started (`totals`).
+- The **header word** — `Thinking`, `Answering` or `Tool call` — is `live.phase`, and it appears only while exactly one
+  request runs. With more than one, the slot count is the honest statement: the page says `2 slots · 2 busy` rather than
+  picking one request's phase and implying it covers both.
 
 The log panel shows the engine's long cache lines short (`cache: restored 187k tokens in 912 ms`); the log and `/api/logs`
 keep the raw line.
