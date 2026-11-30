@@ -1350,8 +1350,8 @@ struct FusedSmem {
     float pacc[kGroup][kHeadDim];
 };
 
-template <bool FP8, bool INT8, int ROWS>
 #if defined(BASALT_HAS_CLUSTERS)   // SPIKE (sm_86/89): this kernel needs thread-block clusters
+template <bool FP8, bool INT8, int ROWS>
 __global__ void __cluster_dims__(1, 1, kClusterSplits) __launch_bounds__(kWarps * 32) attn_fused_kernel(AttnPrep pa, AttnArgs a) {
     namespace cg = cooperative_groups;
     extern __shared__ __align__(16) unsigned char smem_raw[];

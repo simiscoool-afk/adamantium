@@ -263,7 +263,7 @@ __global__ void compress_kernel(const float* __restrict__ ckv, const float* __re
 }
 
 constexpr int kKeyBlocks = 8;                     // a cluster per token
-constexpr int kKeyRows = kIdxDim / kKeyBlocks;     // rows of the key per block, a warp each
+[[maybe_unused]] constexpr int kKeyRows = kIdxDim / kKeyBlocks;   // rows of the key per block, a warp each
 
 // Stage: row `o` of the key's projection, one warp; lane l sums the inputs l, l + 32, ... in order.
 __device__ __forceinline__ float index_key_row(const uint16_t* __restrict__ w, const float* x, int o) {
