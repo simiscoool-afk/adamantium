@@ -33,7 +33,7 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int kMaxCols = 8;
-constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 codes
+[[maybe_unused]] constexpr int kQ81 = 36;   // bytes of a q8_1 block: half2 (d, d * sum), 32 codes
 
 template<int TYPE> struct Fmt;
 template<> struct Fmt<8> { static constexpr int SB = 272; };   // eight 34-byte Q8_0 blocks
@@ -57,7 +57,7 @@ __host__ __device__ constexpr int one_row_stride(int row_bytes) {
     return ((row_bytes / 16) & 1) ? row_bytes : row_bytes + 16;
 }
 
-__device__ __align__(4) int8_t dtc_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
+[[maybe_unused]] __device__ __align__(4) int8_t dtc_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
                                                 1,    13,   25,  38,  53,  69,  89,  113};
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900

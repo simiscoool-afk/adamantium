@@ -32,7 +32,12 @@ endforeach()
 # SPIKE (Adamant/Ampere port): the FP4 / block-scaled tensor-core targets. There is no `86a`/`89a` instruction set,
 # so below 120 the "a" targets get the plain architecture and their block-scaled PTX is expected to fail to
 # assemble - that failure is the inventory this spike is after, not something to hide.
-if(BASALT_CUDA_CC MATCHES "^(120|121)$")
+# SPIKE (compile survey): below 120 these still target 120a. They will not load on this box - they are not
+# meant to. Making them assemble is what lets every model family compile in one pass, so the failures that
+# remain are Ampere's real problem (the model's own kernels) rather than a build-system artefact.
+if(BASALT_CUDA_CC MATCHES "^(86|89)$")
+  set(BASALT_CUDA_ARCH_A "120a-real")
+elseif(BASALT_CUDA_CC MATCHES "^(120|121)$")
   set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")
 else()
   set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real")

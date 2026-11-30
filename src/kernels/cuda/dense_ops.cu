@@ -368,7 +368,7 @@ __global__ void __launch_bounds__(128) f32_rows_dot_kernel(const float* __restri
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES - its
 // bf16_gdn_gating_proj_gemm_mma fuses the same gating into the a/b projection's epilogue over a split K.
 constexpr int GP_AHEAD = 1;   // K / GP_S must be a multiple of 32 GP_AHEAD
-constexpr int GP_HV = 48, GP_S = 8, GP_TT = 64, GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
+[[maybe_unused]] constexpr int GP_HV = 48, GP_S = 8, GP_TT = 64, GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
 // SPIKE (Adamant/Ampere-Ada port): thread-block clusters are sm_90+. GP_S stays the cluster width where they exist;
 // below sm_90 the K split has no purpose, because the split existed to feed the exchange - one block takes the whole K
 // and its shared array already holds the finished sums. The tail is shared by both, so this is one kernel, not two,
