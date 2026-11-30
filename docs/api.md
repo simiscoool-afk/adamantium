@@ -152,6 +152,24 @@ Every one of these is `null` where it cannot be read, never a guess: an older dr
 NVML will not open, a machine with no disk counters. A dashboard should be able to tell "zero" from "unknown", and so
 should you.
 
+The same numbers reach a scraper. `GET /metrics` asked with `Accept: text/plain` exposes them per card, on
+`gpu` and `name` labels: `basalt_gpu_sm_clock_mhz`, `basalt_gpu_mem_clock_mhz`, `basalt_gpu_power_limit_watts`,
+`basalt_gpu_pcie_link_generation`, `basalt_gpu_pcie_link_generation_max`, `basalt_gpu_pcie_link_width`, and
+`basalt_gpu_pci_bus_id` (always `1`, carrying the bus id as a `bus` label, because a bus id is not a number).
+
+Throttling is two metrics because they answer two different questions. `basalt_gpu_throttled` is `0` or `1` and is
+the thing to alert on. `basalt_gpu_clock_throttle_reason` names the condition on a `reason` label, one series per
+active reason — a card held by both power and heat reports both. The `reason` values come from the fixed table in
+`serve/util/telemetry.py`, never from driver text, so a phrase containing a quote cannot corrupt an unauthenticated
+scrape. Two rules worth stating because a dashboard cannot infer them:
+
+- an unheld card reports `basalt_gpu_throttled 0` **and** `reason="none"`. Silence and a zero are different answers,
+  and only one of them can be graphed;
+- when NVML cannot answer, **neither is emitted**. A card whose throttle state is unknown must not appear healthy.
+
+`basalt_gpu_power_watts` next to `basalt_gpu_power_limit_watts` is the pair that explains a capped machine: draw at
+the limit with `reason="power cap"` is a deliberate choice, and the only way to see it without a shell on the box.
+
 ## The two streams
 
 Both are Server-Sent Events, both need the API key like every other data route, and both are bounded: eight live

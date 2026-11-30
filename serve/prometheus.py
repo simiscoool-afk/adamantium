@@ -15,6 +15,20 @@ TPOT_BUCKETS = (0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0)
 STATES = ("idle", "reading", "generating", "loading", "asleep", "unloaded")
 
 
+def _throttle_vocabulary() -> tuple[str, ...]:
+    """The only words `throttle` may contain, so a metric label cannot be set by driver output.
+
+    Imported lazily and defensively: the telemetry module is what loads NVML, and a scrape of /metrics
+    must not fail on a host without it. If the table cannot be read, the reason-name series are simply
+    not emitted — `basalt_gpu_throttled` would be too, which is honest: no claim, rather than a guess.
+    """
+    try:
+        from serve.util.telemetry import THROTTLE_REASONS
+        return tuple(name for _bit, name in THROTTLE_REASONS)
+    except Exception:      # noqa: BLE001 - any import failure means "do not label", not "raise at scrape"
+        return ()
+
+
 class Histogram:
     """Cumulative Prometheus histogram with fixed upper bounds."""
 
@@ -257,6 +271,49 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
                     b.add("basalt_gpu_temperature_celsius", "gauge", "GPU temperature in Celsius.", gl, float(g["temp"]))
                 if g.get("power") is not None:
                     b.add("basalt_gpu_power_watts", "gauge", "GPU power draw in Watts.", gl, float(g["power"]))
+                if g.get("power_limit") is not None:
+                    b.add("basalt_gpu_power_limit_watts", "gauge",
+                          "GPU power limit in Watts. Draw sitting on this figure is what holds the clocks.",
+                          gl, float(g["power_limit"]))
+                if g.get("sm_clock") is not None:
+                    b.add("basalt_gpu_sm_clock_mhz", "gauge", "GPU SM clock in MHz.", gl, int(g["sm_clock"]))
+                if g.get("mem_clock") is not None:
+                    b.add("basalt_gpu_mem_clock_mhz", "gauge", "GPU memory clock in MHz.", gl, int(g["mem_clock"]))
+                # The link, because "the card is slow" and "the slot is slow" need different fixes. A
+                # generation below its own maximum means a degraded or shared link; equal means the
+                # platform is the ceiling and no amount of reseating changes it.
+                for key, mname, help_ in (
+                    ("pcie_gen", "basalt_gpu_pcie_link_generation", "PCIe link generation trained to."),
+                    ("pcie_gen_max", "basalt_gpu_pcie_link_generation_max", "PCIe link generation the slot allows."),
+                    ("pcie_width", "basalt_gpu_pcie_link_width", "PCIe link width in lanes."),
+                ):
+                    if g.get(key) is not None:
+                        b.add(mname, "gauge", help_, gl, int(g[key]))
+                # Why the clocks are held. The vocabulary is the fixed THROTTLE_REASONS table rather than
+                # whatever string the driver returns, so the reason is safe to carry as a label. A card
+                # with nothing holding it gets reason="none" instead of no series: an absent series and a
+                # "not throttled" answer are different things to a dashboard, and only one of them can be
+                # alerted on. `None` means NVML could not say, so nothing is emitted — unknown must not
+                # read as healthy.
+                thr = g.get("throttle")
+                if thr is not None:
+                    active = {t.strip() for t in str(thr).split(",") if t.strip()}
+                    b.add("basalt_gpu_throttled", "gauge", "1 when the clocks are held down now.",
+                          gl, 1 if active else 0)
+                    for r in _throttle_vocabulary():
+                        if r in active:
+                            b.add("basalt_gpu_clock_throttle_reason", "gauge",
+                                  "Which clock-limiting condition is active; one series per active reason.",
+                                  gl + [("reason", r)], 1)
+                    if not active:
+                        b.add("basalt_gpu_clock_throttle_reason", "gauge",
+                              "Which clock-limiting condition is active; one series per active reason.",
+                              gl + [("reason", "none")], 1)
+                bus = hw_static_gpus[i].get("bus") if i < len(hw_static_gpus) else None
+                if bus:
+                    b.add("basalt_gpu_pci_bus_id", "gauge",
+                          "Always 1; the PCI bus id of this card rides as a label.",
+                          gl + [("bus", str(bus))], 1)
             if hw.get("ram_used") is not None:
                 b.add("basalt_ram_used_bytes", "gauge", "Host RAM used in bytes.", [], int(hw["ram_used"]))
             if hw.get("ram_total") is not None:

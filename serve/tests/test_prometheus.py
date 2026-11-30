@@ -268,5 +268,101 @@ class SpillAndTelemetry(unittest.TestCase):
         self.assertIsNone(t._disk())
 
 
+
+class HardwareMetricsInPrometheusText(unittest.TestCase):
+    """The clocks, power limit, throttle reason and link a card reports, in the scrape output.
+
+    These were already in the state frame for the console (PR #42) but not in /metrics, so a
+    dashboard could see a card drawing 196 W and had no way to know its limit is 200 W or that the
+    driver is blaming a power cap. The distinction that matters: a card at its limit and a card that
+    is idle can look identical by power draw alone.
+    """
+
+    def _render(self, gpu, static=None, extra_static=None):
+        from serve.prometheus import PromStats, render_prometheus
+        m = {
+            "engine": {"model": "M", "max_context": 4096},
+            "live": {"state": "idle"},
+            "totals": {},
+            "hardware": {"gpus": [gpu]},
+            "hardware_static": {"gpus": [static if static is not None
+                                           else {"index": 0, "name": "RTX 3080 Ti", "bus": "0000:11:00.0"}]},
+        }
+        if extra_static is not None:
+            m["hardware_static"]["gpus"][0].update(extra_static)
+        text = render_prometheus([(m, PromStats().snapshot())])
+        assert_valid_prometheus(self, text)
+        return text
+
+    def test_clocks_power_limit_and_link_are_reported(self):
+        text = self._render({"name": "RTX 3080 Ti", "mem_used": 1, "mem_total": 2, "util": 99,
+                             "temp": 72, "power": 196.889, "power_limit": 200.0, "sm_clock": 1770,
+                             "mem_clock": 9251, "pcie_gen": 3, "pcie_gen_max": 3, "pcie_width": 16,
+                             "throttle": "power cap"})
+        g = 'gpu="0",name="RTX 3080 Ti"'
+        self.assertIn(f"basalt_gpu_sm_clock_mhz{{{g}}} 1770", text)
+        self.assertIn(f"basalt_gpu_mem_clock_mhz{{{g}}} 9251", text)
+        self.assertIn(f"basalt_gpu_power_limit_watts{{{g}}} 200", text)
+        self.assertIn(f"basalt_gpu_pcie_link_generation{{{g}}} 3", text)
+        self.assertIn(f"basalt_gpu_pcie_link_generation_max{{{g}}} 3", text)
+        self.assertIn(f"basalt_gpu_pcie_link_width{{{g}}} 16", text)
+        # the power cap, in both the shape you alert on and the shape you read
+        self.assertIn(f"basalt_gpu_throttled{{{g}}} 1", text)
+        self.assertIn(f'basalt_gpu_clock_throttle_reason{{{g},reason="power cap"}} 1', text)
+        self.assertNotIn('reason="none"', text, "a throttled card must not also claim to be unheld")
+        # and what was already there still is: this change only adds
+        self.assertIn(f"basalt_gpu_power_watts{{{g}}} 196.889", text)
+
+    def test_an_unheld_card_says_none_rather_than_saying_nothing(self):
+        # An absent series and a "not throttled" answer are different things to a dashboard.
+        text = self._render({"name": "RTX 3060", "power": 70.8, "power_limit": 150.0,
+                             "sm_clock": 1882, "throttle": ""})
+        self.assertIn('basalt_gpu_throttled{gpu="0",name="RTX 3060"} 0', text)
+        self.assertIn('basalt_gpu_clock_throttle_reason{gpu="0",name="RTX 3060",reason="none"} 1', text)
+
+    def test_unknown_is_not_reported_as_healthy(self):
+        # None means NVML could not answer. Printing 0 here would be a false negative on every
+        # dashboard built on it, which is worse than printing nothing.
+        text = self._render({"name": "Mystery", "power": 10.0, "sm_clock": None,
+                             "mem_clock": None, "throttle": None, "pcie_gen": None})
+        for name in ("basalt_gpu_throttled", "basalt_gpu_clock_throttle_reason", "basalt_gpu_sm_clock_mhz",
+                     "basalt_gpu_mem_clock_mhz", "basalt_gpu_pcie_link_generation"):
+            self.assertNotIn(name, text, f"{name} invented an answer for a card that has none")
+        self.assertIn("basalt_gpu_power_watts", text, "the fields it does know are still emitted")
+
+    def test_driver_text_cannot_become_a_label(self):
+        # The reason label comes from THROTTLE_REASONS, never from the string. Without that rule a
+        # driver phrase with a quote would corrupt the exposition — and a scrape is unauthenticated
+        # output consumed by another machine.
+        evil = 'evil"} 1\nbasalt_pwned{x="yes'
+        text = self._render({"name": "M", "power": 1.0, "throttle": evil})
+        self.assertNotIn("basalt_pwned", text)
+        self.assertNotIn('reason="evil', text)
+        self.assertIn('basalt_gpu_throttled{gpu="0",name="M"} 1', text,
+                      "an unrecognised reason still means the clocks are held")
+        self.assertNotIn('reason="none"', text)
+
+    def test_two_reasons_at_once_get_one_series_each(self):
+        text = self._render({"name": "M", "power": 1.0, "throttle": "power cap, thermal"})
+        self.assertIn('reason="power cap"} 1', text)
+        self.assertIn('reason="thermal"} 1', text)
+        self.assertIn('basalt_gpu_throttled{gpu="0",name="M"} 1', text)
+
+    def test_pci_bus_id_rides_as_a_label_not_a_value(self):
+        # A bus id is not a number, so it goes on an always-1 series. Note this ADDS a metric; the
+        # existing gpu/name labels are untouched, so current dashboards keep matching.
+        text = self._render({"name": "RTX 3080 Ti", "power": 1.0})
+        self.assertIn('basalt_gpu_pci_bus_id{gpu="0",name="RTX 3080 Ti",bus="0000:11:00.0"} 1', text)
+
+    def test_no_static_frame_still_renders(self):
+        from serve.prometheus import PromStats, render_prometheus
+        text = render_prometheus([({"engine": {"model": "M"}, "live": {"state": "idle"}, "totals": {},
+                                    "hardware": {"gpus": [{"name": "X", "power": 1.0, "throttle": ""}]},
+                                    "hardware_static": {}}, PromStats().snapshot())])
+        assert_valid_prometheus(self, text)
+        self.assertIn('basalt_gpu_throttled{gpu="0",name="X"} 0', text)
+        self.assertNotIn("basalt_gpu_pci_bus_id", text)
+
+
 if __name__ == "__main__":
     unittest.main()
