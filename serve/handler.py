@@ -23,6 +23,7 @@ from serve.engine.errors import ClientGone, EngineDied, EngineError, EngineStart
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
+from serve.api.logs import stream_logs
 from serve.config import checked_sampling
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
 from serve.api.openai import openai_chunks, openai_collect
@@ -36,6 +37,7 @@ from serve.router import Router
 from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
 from serve.api.structured import anthropic_format, check_format
 from serve.util.text import stop_strings
+from serve.util.ui_state import UIState, stream_state
 
 
 CONTROL_BODY_MAX = 64 << 10                 # the unused body of /load and /unload
@@ -430,6 +432,12 @@ def make_handler(target: Service | Router):
             elif path == "/api/logs":
                 if self._authorized():
                     self._logs()
+            elif path == "/api/logs/stream":                  # the same lines, pushed; see serve/api/logs.py
+                if self._authorized():
+                    stream_logs(self, svc.logs)
+            elif path == "/api/state/stream":                 # the whole /metrics snapshot, pushed; see serve/util/ui_state.py
+                if self._authorized():
+                    stream_state(self, self.server.ui_state)
             elif path == "":
                 body = (ROOT / "serve" / "web" / "index.html").read_bytes()
                 self.send_response(200)
@@ -1078,12 +1086,18 @@ def make_handler(target: Service | Router):
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = True
+    ui_state = None                             # the /api/state/stream publisher; serve() installs it
     request_queue_size = 256      # socketserver's backlog of 5 resets some clients of a burst of simultaneous connections
 
     router: Router | None = None
+    log_stop = None                             # set while shutting down: the log streams end on it
 
     def server_close(self):
         super().server_close()
+        if self.log_stop is not None:
+            self.log_stop.set()                 # a stream blocked on the ring would otherwise outlive the server
+        if getattr(self, "ui_state", None) is not None:
+            self.ui_state.close()
         if self.router is not None:
             self.router.stop_telemetry()           # serve() started the sampler, so closing the server ends it
 
@@ -1099,5 +1113,7 @@ def serve(target: Service | Router, host="127.0.0.1", port=8080) -> ThreadingHTT
     router.start_telemetry()
     httpd = Server((host, port), make_handler(router))
     httpd.router = router
+    httpd.log_stop = threading.Event()
+    httpd.ui_state = UIState(router)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd

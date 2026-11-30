@@ -644,12 +644,20 @@ class Service:
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),
                            ttft_s=round(st["first_token"] - st["started"], 2) if decoding and st.get("started")
                            else None,
-                           draft_len=round(st.get("window_tokens", 0) / windows, 2) if windows else None)
+                           draft_len=round(st.get("window_tokens", 0) / windows, 2) if windows else None,
+                           started=st.get("started"), path=st.get("path"),
+                           prompt_ms=round(st["first_token"] - st["started"], 1)
+                           if st.get("first_token") and st.get("started") else None)
             rows.append(row)
         return rows, queue
 
-    def metrics(self) -> dict:
-        """GET /metrics: engine facts, live state, recent requests, hardware and speed history."""
+    def metrics(self, include_slots: bool = False) -> dict:
+        """GET /metrics: engine facts, live state, recent requests, hardware and speed history.
+
+        With `include_slots` the answer also carries the per-slot table, so the UI's stream draws the whole page from
+        one frame — the slot table and `experts_map`, which is `None` until an engine reports a map and makes the page
+        draw its tier split instead. Both stay out of `GET /metrics`: that key set is a published contract with a test
+        on it, and nothing that reads it today asked for either."""
         with self.status_lock:
             s = dict(self.status)
             if self.live_reqs:                          # parallel: the newest request
@@ -690,9 +698,13 @@ class Service:
         with self.status_lock:
             self._drop_stale_best()
             best = {k: dict(v) for k, v in self.best.items()}
-        return {"engine": engine, "live": live, "requests": hist[::-1][:REQUESTS_SHOWN], "best": best,
-                "totals": totals, "conversation": dict(getattr(self.engine, "conversation", None) or {}),
-                "hardware": tel["now"], "hardware_static": tel["static"], "history": tel["history"]}
+        out = {"engine": engine, "live": live, "requests": hist[::-1][:REQUESTS_SHOWN], "best": best,
+               "totals": totals, "conversation": dict(getattr(self.engine, "conversation", None) or {}),
+               "hardware": tel["now"], "hardware_static": tel["static"], "history": tel["history"]}
+        if include_slots:                     # the frame the UI reads, and only that one: the key set of GET /metrics
+            out["slots"] = self.slot_table()[0]        # is a published contract (docs/api.md) with a test on it
+            out["experts_map"] = getattr(getattr(self.engine, "console", None), "map", None)
+        return out
 
     def prom_snapshot(self) -> dict:
         """Thread-safe snapshot of the Prometheus counters and latency histograms."""
@@ -1194,6 +1206,7 @@ class Service:
                                   generated=0, started=time.time(), first_token=None, tool=None, tail="",
                                   max_tokens=max_new, slot=None, reused=None,
                                   api="anthropic" if path == "/v1/messages" else "openai",
+                                  path=path,   # which endpoint this slot is answering, for the UI's slot table
                                   model=getattr(self.request_ctx, "model", None) or self.model)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)

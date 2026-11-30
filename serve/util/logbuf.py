@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+import uuid
 
 from serve.util.loglevel import ERR, WARN, LevelReader
 
@@ -23,6 +24,8 @@ class LogBuffer:
         self.lines: collections.deque = collections.deque(maxlen=capacity)
         self.last = 0
         self.readers: dict[str, LevelReader] = {}      # per source: a traceback spans lines
+        self.instance_id = uuid.uuid4().hex            # this process's logs; a new one after a restart
+        self.clients = threading.BoundedSemaphore(8)   # live /api/logs/stream readers
 
     def add(self, src: str, text: str) -> None:
         """Add each non-empty line of `text` (ANSI codes removed, long lines cut) from source `src`. A line's level is
@@ -44,6 +47,26 @@ class LogBuffer:
             fresh = [dict(x) for x in self.lines if x["id"] > after_id]
             last = self.last
         return (fresh[-limit:] if limit > 0 else []), last
+
+
+    def snapshot(self, after: int | None, limit: int, instance: str | None = None) -> dict:
+        """The cursor a log stream follows: page forward without skipping lines, and notice a restart.
+
+        `reset` says the reader's place is from another server (a new process, or an id ahead of ours, which can only
+        mean it read a different ring); it starts over. `dropped` says the ring already rolled past that id, so the
+        reader missed lines it will never get back — said once, rather than silently serving a shorter list.
+        """
+        with self.lock:
+            reset = (instance is not None and instance != self.instance_id) or \
+                (after is not None and after > self.last)
+            if reset:
+                after = None
+            dropped = after is not None and bool(self.lines) and after < self.lines[0]["id"] - 1
+            lines = list(self.lines)
+            lines = lines[-limit:] if after is None else [x for x in lines if x["id"] > after][:limit]
+            return {"lines": [dict(x) for x in lines], "last": self.last,
+                    "next": lines[-1]["id"] if lines else self.last,
+                    "instance_id": self.instance_id, "reset": reset, "dropped": dropped}
 
 
 class TeeStream:
