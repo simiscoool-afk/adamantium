@@ -376,14 +376,22 @@ class Turns(Base):
             while not stop.is_set():
                 if self.chat("A")[0] == 200:
                     counts[i] += 1
-        for i in range(2):
-            threading.Thread(target=traffic, args=(i,), daemon=True).start()
+        # not daemons, and joined: a daemon thread still looping when the test returns gets its connection
+        # reset by teardown, and the exception surfaces as a warning on whichever test ran last — noise that
+        # would cover a real one. Joining means every request here happens while the server is deliberately up.
+        threads = [threading.Thread(target=traffic, args=(i,)) for i in range(2)]
+        for th in threads:
+            th.start()
         self.wait_until(lambda: sum(counts) > 5)
         t0 = time.time()
         status, _ = self.chat("B")
         self.assertEqual(status, 200)
         self.assertLess(time.time() - t0, 5)
         stop.set()
+        for th in threads:
+            th.join(10)
+        self.assertFalse([th for th in threads if th.is_alive()],
+                         "a traffic thread still running after join outlives the server it was hitting")
 
     def test_mixed_traffic_is_served_in_batches_without_ping_pong(self):
         # hold every load long enough for arrivals to gather, as a real load does
