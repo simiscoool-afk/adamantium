@@ -22,7 +22,7 @@ from serve.handler import serve
 from serve.service import RATE_SAMPLES, REQUESTS_SHOWN, Service
 from serve.util.text import ByteTokenizer
 from serve.engine.vision import gpus_in_play
-from serve.util.telemetry import GPU_KEYS, Telemetry
+from serve.util.telemetry import HISTORY, GPU_KEYS, Telemetry
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
 
@@ -85,7 +85,7 @@ class Http(unittest.TestCase):
         self.assertEqual(m["live"]["queue"], [])
         self.assertEqual((m["live"]["state"], m["live"]["queued"]), ("idle", 0))
         self.assertEqual(m["requests"], [])
-        self.assertEqual(set(m["hardware"]), {"gpus", "cpu", "ram_used", "ram_total", "swap_used", "swap_total", "cpu_temp", "ram_temp", "disk_read_mb"})
+        self.assertEqual(set(m["hardware"]), {"gpus", "cpu", "ram_used", "ram_total", "swap_used", "swap_total", "cpu_temp", "ram_temp", "disk_read_mb", "disk_hist"})
         self.assertIsInstance(m["hardware"]["gpus"], list)
         self.assertEqual(set(m["hardware_static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
         self.assertEqual(set(m["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
@@ -359,13 +359,85 @@ class FakeGpu:
     def cuda_version(self):
         return "13.3"
 
+    def bus_id(self):
+        return f"0000:0{self.index}:00.0"
+
     def read(self):
         if self.fail:
             raise OSError("gone")
         return {"util": 10 + self.index, "mem_used": 100 * (self.index + 1), "mem_total": 1000, "temp": 40 + self.index,
                 "power": 50.5 + self.index, "power_limit": 400.0 + 200 * self.index, "pcie_gen": 5, "pcie_gen_max": 5,
-                "pcie_width": 16, "pcie_rx_mb": 1.5, "pcie_tx_mb": 0.5, "unlisted": 1}
+                "pcie_width": 16, "pcie_rx_mb": 1.5, "pcie_tx_mb": 0.5,
+                "sm_clock": 1410 + 100 * self.index, "mem_clock": 9501, "throttle": "", "unlisted": 1}
 
+
+class SilentGpu:
+    """A reader from an older or odd NVML: it can say util and temperature and nothing else."""
+
+    def __init__(self, index):
+        self.index = index
+
+    def ok(self):
+        return True
+
+    def name(self):
+        return f"Card {self.index}"
+
+    def read(self):
+        return {"util": 42, "temp": 55, "mem_used": 1, "mem_total": 2}
+
+
+class HardwareDetails(unittest.TestCase):
+    """The three things a page needs to answer "why is it slow" rather than only "how fast is it now"."""
+
+    def test_clocks_and_throttle_are_reported_when_nvml_knows_them(self):
+        tel = Telemetry(gpu_indices=[0], gpu_factory=FakeGpu)
+        self.addCleanup(tel.stop)
+        g = tel.sample()["gpus"][0]
+        self.assertEqual((g["sm_clock"], g["mem_clock"]), (1410, 9501))
+        self.assertEqual(g["throttle"], "", "an unheld card says so with an empty string, not with a guess")
+
+    def test_a_reader_that_cannot_answer_leaves_the_field_null_rather_than_absent(self):
+        """`None` and "no key" are different answers, and the page must be able to tell them apart: one is a driver
+        that cannot say, the other would be this server forgetting to ask."""
+        tel = Telemetry(gpu_indices=[0], gpu_factory=SilentGpu)
+        self.addCleanup(tel.stop)
+        g = tel.sample()["gpus"][0]
+        self.assertEqual({k: g[k] for k in ("sm_clock", "mem_clock", "throttle")},
+                         {"sm_clock": None, "mem_clock": None, "throttle": None})
+        self.assertIsNone(tel.snapshot()["static"]["gpus"][0]["bus"])
+
+    def test_throttle_reasons_decode_the_bits_nvml_reports(self):
+        from serve.util.telemetry import THROTTLE_REASONS, _Nvml
+        held = {0x4: "power cap", 0x40: "hardware thermal", 0x80: "power brake"}
+        for bits, want in held.items():
+            with self.subTest(bits=hex(bits)):
+                calls = {"nvmlDeviceGetCurrentClocksEventReasons": bits}
+                r = _Nvml.__new__(_Nvml)
+                r._ull = lambda fn, *a, _c=calls: _c.get(fn)
+                self.assertEqual(_Nvml.throttle(r), want)
+        r = _Nvml.__new__(_Nvml)
+        r._ull = lambda fn, *a: 0x4 | 0x40                        # two at once, which is a real card on a hot day
+        self.assertEqual(_Nvml.throttle(r), "power cap, hardware thermal")
+        r._ull = lambda fn, *a: 0
+        self.assertEqual(_Nvml.throttle(r), "")
+        r._ull = lambda fn, *a: None                              # NVML not answering is not "nothing is wrong"
+        self.assertIsNone(_Nvml.throttle(r))
+        self.assertTrue(all(isinstance(b, int) and isinstance(n, str) for b, n in THROTTLE_REASONS))
+
+    def test_the_disk_read_rate_carries_its_recent_shape(self):
+        """A burst of expert page-faults and a steady leak look identical as one number."""
+        tel = Telemetry(gpu_indices=[0], gpu_factory=SilentGpu)
+        self.addCleanup(tel.stop)
+        for i in range(70):
+            s = tel.sample()
+            s["disk_read_mb"] = float(i)
+            tel.record(s)
+        snap = tel.snapshot()
+        self.assertEqual(len(snap["now"]["disk_hist"]), HISTORY, "the ring is bounded, like every other series")
+        self.assertEqual(snap["now"]["disk_hist"][-3:], [67.0, 68.0, 69.0])
+        self.assertEqual(snap["now"]["disk_read_mb"], 69.0)
+        self.assertNotIn("disk_read_mb", snap["history"], "it is shown beside the live figure, not as a fifth chart")
 
 class SamplerLifetime(unittest.TestCase):
     def test_closing_the_server_stops_its_sampler(self):
@@ -420,11 +492,13 @@ class PerGpu(unittest.TestCase):
     def test_static_and_snapshot(self):
         tel = self.telemetry([0, 1])
         snap = tel.snapshot()
-        self.assertEqual(snap["static"]["gpus"], [{"index": 0, "name": "Card 0"}, {"index": 1, "name": "Card 1"}])
+        # two identical cards in one box are told apart by nothing else, so the static row carries the PCI address
+        self.assertEqual(snap["static"]["gpus"], [{"index": 0, "name": "Card 0", "bus": "0000:00:00.0"},
+                                                  {"index": 1, "name": "Card 1", "bus": "0000:01:00.0"}])
         self.assertEqual((snap["static"]["driver"], snap["static"]["cuda"]), ("610.57.04", "13.3"))
         self.assertEqual(set(snap["static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
         self.assertEqual(set(snap["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
-        self.assertEqual(set(snap["now"]), {"gpus", "cpu", "ram_used", "ram_total", "swap_used", "swap_total", "cpu_temp", "ram_temp", "disk_read_mb"})
+        self.assertEqual(set(snap["now"]), {"gpus", "cpu", "ram_used", "ram_total", "swap_used", "swap_total", "cpu_temp", "ram_temp", "disk_read_mb", "disk_hist"})
 
     def test_history_keeps_the_speeds_slots_and_cards(self):
         tel = self.sampler(extra=lambda: {"tok_s": 12.3456, "prefill_tok_s_mean": None, "tok_s_mean": 9,

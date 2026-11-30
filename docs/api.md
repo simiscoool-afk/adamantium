@@ -130,6 +130,28 @@ not.
 
 The same figures are on the browser page at `/` — [the stats page](running.md#the-stats-page).
 
+## The card's own numbers
+
+`hardware.gpus[]` reports what NVML says per card: `util`, `mem_used` / `mem_total`, `temp`, `power` / `power_limit`, the
+PCIe link (`pcie_gen`, `pcie_gen_max`, `pcie_width`) and its traffic (`pcie_rx_mb`, `pcie_tx_mb`), and three that answer
+*why* a card is slow rather than only how slow it is:
+
+- `sm_clock`, `mem_clock` — MHz at the moment of the sample.
+- `throttle` — the reasons NVML says are holding the clocks down, as words: `power cap`, `hardware slowdown`,
+  `sync boost`, `thermal`, `hardware thermal`, `power brake`. An empty string means nothing is holding it; `null` means
+  the driver would not say. Those are different answers and the field distinguishes them. A card idling at low clocks,
+  or one with application clocks pinned, is *not* being slowed while it works and is not reported as if it were.
+- `hardware_static.gpus[].bus` — the PCI address (`0000:11:00.0`), because two identical cards in one box are told
+  apart by nothing else, and a log line about "GPU 0" is worth little when the cooling problem is in slot 11.
+
+`hardware.disk_hist` is the last 60 seconds of the disk read rate, beside the live `disk_read_mb`. One number cannot
+tell a burst from a leak, and only the burst is what makes an expert arrive late and decode stall — the first place it
+shows is a GPU that looks idle while a request crawls.
+
+Every one of these is `null` where it cannot be read, never a guess: an older driver without the clock call, a card
+NVML will not open, a machine with no disk counters. A dashboard should be able to tell "zero" from "unknown", and so
+should you.
+
 ## The two streams
 
 Both are Server-Sent Events, both need the API key like every other data route, and both are bounded: eight live
