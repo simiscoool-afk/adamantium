@@ -119,12 +119,29 @@ not.
 | `GET /status` | the current or last request, its rate, and the tail of its answer |
 | `GET /slots` | one row per decoding slot: what it holds, what it is doing |
 | `GET /api/logs` | the server's own recent log lines |
+| `GET /api/logs/stream` | the same lines as a Server-Sent Events stream: the backlog, then each new one |
+| `GET /api/state/stream` | the whole `/metrics` snapshot plus `slots`, pushed; what the stats page reads |
 | `GET /api-monitor` | the request browser — **only with `--api-monitor`**; the page itself needs no key |
 | `GET /api/monitor` | the last 100 requests per model: prompt, answer, reasoning, tool calls. Needs a key |
 | `POST /api/monitor/clear` | forget the finished ones; the server's own page only |
 | `GET /v1/models` | OpenAI's list shape |
 
 The same figures are on the browser page at `/` — [the stats page](running.md#the-stats-page).
+
+## The two streams
+
+Both are Server-Sent Events, both need the API key like every other data route, and both are bounded: eight live
+readers each, and a ninth is answered `503` rather than queued, because a stream that starts ten minutes late would
+show a page that is quietly stale.
+
+`/api/state/stream` publishes **one** snapshot shared by all readers — a worker builds it when something it would show
+actually changes, and at least once a second — so six browser tabs cost one metrics build, not six. `/api/logs/stream`
+sends the backlog first and then only what is new, carrying a cursor: `next` and `instance_id`. Reconnect with those
+and you get exactly the lines you missed. If the server restarted, `reset` is true and the cursor is from another
+process, so the reader starts over rather than showing a gap as though it were complete. If the ring rolled past the
+cursor, `dropped` says so once; the missed lines are gone and the page says that instead of pretending.
+
+A proxy in front of either must not buffer: both send `X-Accel-Buffering: no` for exactly that reason.
 
 ## What the server keeps about your requests
 

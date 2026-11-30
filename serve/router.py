@@ -89,9 +89,13 @@ class Router:
             return {"from": s["from"], "to": s["svc"].model, "phase": s["phase"],
                     "elapsed_s": round(time.time() - s["since"], 1), "waiting": len(self.queue)}
 
-    def metrics(self, svc) -> dict:
-        """GET /metrics for `svc`, with the requests waiting for any model's turn and every model's row."""
-        m = svc.metrics()
+    def metrics(self, svc, include_slots: bool = False) -> dict:
+        """GET /metrics for `svc`, with the requests waiting for any model's turn and every model's row.
+
+        `include_slots` adds the per-slot table `/slots` answers with. The JSON endpoint leaves it off — a client that
+        wants the table asks for it — while the UI's state stream turns it on, because that page shows both at once and
+        one frame per refresh is the point of the stream."""
+        m = svc.metrics(include_slots=include_slots)
         now = time.time()
         with self.cv:
             waiting = [{"api": None, "model": t.svc.model, "prompt_tokens": None, "waited_s": round(now - t.at, 1)}
