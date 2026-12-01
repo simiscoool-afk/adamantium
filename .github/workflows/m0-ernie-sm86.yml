@@ -50,6 +50,13 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    env:
+      # `inputs.*` is EMPTY for every trigger except workflow_dispatch. Run 46771472244 proved it the hard way: the
+      # push trigger left ARCH blank and CMake died with "CMAKE_CUDA_ARCHITECTURES must be non-empty if set" — two
+      # minutes of red that said nothing about ERNIE. Resolve the defaults here, so the probe means the same thing
+      # however it was started.
+      UPSTREAM_SHA: ${{ inputs.upstream_sha || 'c4556f219e94d424a76711e65e528cc457949f45' }}
+      ARCH: ${{ inputs.arch || '86' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -60,9 +67,11 @@ jobs:
       - name: Fetch upstream at the pinned SHA
         run: |
           set -e
+          [ -n "$ARCH" ] || { echo "ARCH resolved empty: refusing to probe (an empty architecture is what broke run 46771472244)"; exit 1; }
+          echo "probing upstream $UPSTREAM_SHA for sm_$ARCH"
           git init -q upstream
           git -C upstream remote add origin https://github.com/jesdga95/basalt
-          git -C upstream fetch -q --depth 1 origin "${{ inputs.upstream_sha }}"
+          git -C upstream fetch -q --depth 1 origin "$UPSTREAM_SHA"
           git -C upstream checkout -q --detach FETCH_HEAD
           git -C upstream log -1 --format='upstream %h %ad %s' --date=short
           grep -n "set(BASALT_BUILTIN_MODELS" upstream/cmake/models.cmake || true
@@ -72,7 +81,7 @@ jobs:
           set +e
           cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
-            -DCMAKE_CUDA_ARCHITECTURES="${{ inputs.arch }}" \
+            -DCMAKE_CUDA_ARCHITECTURES="${{ env.ARCH }}" \
             -DBASALT_MODELS=ernie55 > configure.log 2>&1
           rc=$?
           echo "configure rc=$rc"
@@ -109,8 +118,8 @@ jobs:
         run: |
           c="${{ steps.control.outputs.exit }}"; m="${{ steps.m0.outputs.exit }}"
           {
-            echo "## M0 — model_ernie55 at sm_${{ inputs.arch }}"
-            echo "- upstream SHA: ${{ inputs.upstream_sha }}"
+            echo "## M0 — model_ernie55 at sm_${{ env.ARCH }}"
+            echo "- upstream SHA: ${{ env.UPSTREAM_SHA }}"
             echo "- control (model_qwen4exp): exit $c"
             echo "- m0 (model_ernie55): exit $m"
             echo "- \`error:\` lines in m0.log: $(grep -c 'error:' m0.log || true)"
@@ -124,15 +133,15 @@ jobs:
             exit 1
           fi
           if [ "$m" != "0" ]; then
-            echo "::warning title=M0 answered (negative)::model_ernie55 did NOT build for sm_${{ inputs.arch }} — the errors are in VERDICT.md and m0.log"
+            echo "::warning title=M0 answered (negative)::model_ernie55 did NOT build for sm_${{ env.ARCH }} — the errors are in VERDICT.md and m0.log"
           else
-            echo "::notice title=M0 answered (positive)::model_ernie55 BUILT for sm_${{ inputs.arch }} — an Ampere ERNIE is a rebase problem, not a compiler problem"
+            echo "::notice title=M0 answered (positive)::model_ernie55 BUILT for sm_${{ env.ARCH }} — an Ampere ERNIE is a rebase problem, not a compiler problem"
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: m0-sm${{ inputs.arch }}-logs
+          name: m0-sm${{ env.ARCH }}-logs
           path: |
             VERDICT.md
             configure.log
