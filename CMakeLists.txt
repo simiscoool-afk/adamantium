@@ -1119,7 +1119,7 @@ set_tests_properties(quality_suite_test PROPERTIES TIMEOUT 60)
 # nothing about the output said so: the same prompt gave text either way. The test drives the real parser, so a
 # flag that stops reaching CommonOptions fails here rather than on a card months later.
 add_executable(cli_sampling_test tests/program/cli_sampling_test.cpp src/program/cli/arguments.cpp
-                                 src/program/cli/tokens.cpp)
+                                 src/program/cli/tokens.cpp src/program/cli/help.cpp)
 target_include_directories(cli_sampling_test PRIVATE src/program include)
 target_link_libraries(cli_sampling_test PRIVATE platform warnings)
 basalt_cpu_test(NAME cli_sampling_test COMMAND cli_sampling_test)
