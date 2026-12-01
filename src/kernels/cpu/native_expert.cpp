@@ -10,6 +10,7 @@
 #include "basalt/kernels/cpu/nvfp4_avx2.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 
+#include "basalt/core/diag.hpp"
 #include "basalt/ggml/ggml.h"
 
 #include <cmath>
@@ -135,6 +136,20 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return true;
 }
 
+// The i-quant and NVFP4 row kernels (iq_avx512.cpp, nvfp4_avx512.cpp) run on the core AVX-512 set; the Q2_0 rows and
+// the q8_1 quantizer (expert.cpp) additionally need VBMI, and only `cpu_avx512_ok()` reports that. Their rows are
+// parity-tested against a double reference and against the AVX-512 frozen hashes, but they are not bitwise equal to
+// the AVX-2 rows they replace, so a CPU with the core set and no VBMI takes them only when asked:
+// --exp avx512_core_rows=1. The kernels that need more than the core set, and the ggml AVX-512 dots (no CPU-only test
+// reaches them), stay behind cpu_avx512_ok().
+bool avx512_rows_ok() {
+    static const bool ok = [] {
+        if (cpu_avx512_ok()) return true;
+        return cpu_avx512_core_ok() && basalt::core::exp_flag("avx512_core_rows", 0.0) != 0.0;
+    }();
+    return ok;
+}
+
 void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
     static const bool avx512 = cpu_avx512_ok();
     if (f.gu_act == GGML_TYPE_Q8_K) {   // ggml's reference quantizer is scalar
@@ -158,12 +173,13 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     // formats without one.  A token's rows round the same alone as in a group, so greedy output does not depend on
     // the number of drafts in a window.  A format with only an AVX-2 kernel (IQ4_XS) takes it on AVX-2 CPUs
     // only: an AVX-512 CPU keeps the ggml dot for it.
-    static const bool avx512 = cpu_avx512_ok();
+    static const bool avx512 = cpu_avx512_ok();   // VBMI included
+    static const bool rows512 = avx512_rows_ok();  // the core set: the i-quant and NVFP4 row kernels
     static const bool avx2 = cpu_avx2_ok();
     static const bool cpu512 = avx512;
     if (f.up_type != f.gu_type) {   // gate and up of two types: each half on its type's row kernel
         if (f.swiglu_limit <= 0.f && f.tail == 0) {
-            if (avx512 && iq512_supported(f.gu_type) && iq512_supported(f.up_type)) {
+            if (rows512 && iq512_supported(f.gu_type) && iq512_supported(f.up_type)) {
                 gu_rows_mixed(iq512_rows, f, blob, act, nt, ff, r0, r1);
                 return;
             }
@@ -178,7 +194,7 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     }
     // the multi-token kernels have the plain SwiGLU built in: a limited layer takes the ggml dot below
     if (f.swiglu_limit <= 0.f && (iq512_supported(f.gu_type) || (!cpu512 && iq256_supported(f.gu_type)))) {
-        if (avx512 && iq512_supported(f.gu_type)) {
+        if (rows512 && iq512_supported(f.gu_type)) {
             iq512_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
             return;
         }
@@ -204,7 +220,7 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     }
     // NVFP4 on AVX-512: the multi-token kernel, bitwise equal per token to the ggml dot it replaces (the SwiGLU limit
     // included).
-    if (avx512 && f.gu_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
+    if (rows512 && f.gu_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
         nvfp4_512_gu_rows(blob, f.gu_row, f.up_off, n, sg, su, f.swiglu_limit, act, nt, ff, r0, r1);
         return;
     }
@@ -229,8 +245,9 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
     const int n = (int) f.n_ff;
     float sd = 1.f;
     if (f.tail) std::memcpy(&sd, blob + f.bytes - f.tail + 8, 4);
-    static const bool avx512 = cpu_avx512_ok();
-    if (avx512 && f.d_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
+    static const bool avx512 = cpu_avx512_ok();   // VBMI included
+    static const bool rows512 = avx512_rows_ok();  // the core set: the NVFP4 row kernels
+    if (rows512 && f.d_type == GGML_TYPE_NVFP4 && nvfp4_512_fits((int) f.n_embd, (int) f.n_ff)) {
         nvfp4_512_down_rows(blob + f.down_off, f.d_row, n, sd, hq, nt, out, r0, r1);
         return;
     }
