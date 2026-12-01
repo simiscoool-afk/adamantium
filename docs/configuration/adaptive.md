@@ -7,8 +7,11 @@ used experts into VRAM. The defaults are the fastest measured here.
 
 Routing counts rank the experts not in VRAM. A round swaps the most-routed ones in for the least-routed resident ones. A server round
 takes three windows: copy out, copy in on a side stream, then use. Counts decay after each round. On the main card every layer ranks
-together; on a peer card the main card takes its share first. Moving experts changes rounding, so output with adaptation on is not
-bit-identical run to run.
+together; on a peer card the main card takes its share first. Moving experts changes rounding, so a token's output depends on where the
+experts were when it ran. Rounds count windows, and the draft policy picks window sizes from the drafts' outcomes and never from the clock,
+so the same session history places the experts the same way and answers the same greedy prompt the same way run to run. A different history,
+or a different `adapt-every`, places them differently and can change the answer. Requests running at the same time in `parallel` slots still
+depend on when each arrives.
 
 ## Settings
 

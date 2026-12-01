@@ -13,9 +13,12 @@
 //   8. middling chances stop the window where another row costs more than it returns;
 //   9. a head that overstates its chances is calibrated down, and the window shrinks with it;
 //  10. rows that cost little take more drafts at the same chances;
-//  11. never more rows than the drafts, nor beyond the cap.
+//  11. never more rows than the drafts, nor beyond the cap;
+//  12. an untimed policy - the way the engine runs it - picks the same windows however long the rounds took, while
+//      the timed default still follows the clock.
 #include "basalt/spec/draft_policy.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <random>
 
@@ -131,6 +134,51 @@ int main() {
         check(p.window(ch, 2) <= 3, "drafter: never more rows than drafts + 1");
         check(p.window(ch, 5) <= 4, "drafter: never beyond the cap");
         check(p.window(ch, 0) == 1, "drafter: no drafts, one row");
+    }
+    {   // an untimed policy ignores round times: the same outcomes give the same picks whatever the clock said
+        DraftPolicy fast(8, 0.03, false), slow(8, 0.03, false);
+        std::mt19937 rng(7);
+        std::uniform_int_distribution<int> acc(0, 5);
+        bool same = true;
+        for (int i = 0; i < 300; ++i) {
+            const int t = 2 + i % 6, a2 = std::min(acc(rng), t - 1), m = 3 + (i * 5) % 40;
+            const bool lk = i % 3 == 0;
+            fast.observe(lk, t, a2, m, 10.0 + 7.0 * t);
+            slow.observe(lk, t, a2, m, 55.0 - 3.0 * t + (i % 11));
+            const DraftPolicy::Pick x = fast.choose(t, 5 + i % 9, m), y = slow.choose(t, 5 + i % 9, m);
+            same = same && x.lookup == y.lookup && x.t == y.t;
+        }
+        check(same, "untimed: the picks do not depend on the round times");
+    }
+    {   // the same for a window chosen from stated chances, and for the costs both paths read
+        DraftPolicy fast(8, 0.03, false), slow(8, 0.03, false);
+        std::mt19937 rng(11);
+        std::uniform_int_distribution<int> acc(0, 5);
+        const float ch[8] = {0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.45f, 0.4f, 0.35f};
+        bool same = true;
+        for (int i = 0; i < 300; ++i) {
+            const int t = 2 + i % 6;
+            const int a2 = std::min(acc(rng), t - 1);
+            fast.observe_window(ch, t, a2, 10.0 + 7.0 * t);
+            slow.observe_window(ch, t, a2, 55.0 - 3.0 * t + (i % 11));
+            same = same && fast.window(ch, 6) == slow.window(ch, 6);
+        }
+        check(same, "untimed: a window of stated-chance drafts does not depend on the clock either");
+        bool costs = true;
+        for (int t = 1; t <= DraftPolicy::kMaxT; ++t) costs = costs && fast.cost_ms(t) == slow.cost_ms(t);
+        check(costs, "untimed: every size costs what its shape says, not what the rounds took");
+    }
+    {   // the timed default still learns from the clock, which is why the engine does not use it
+        DraftPolicy fast(8), slow(8);
+        for (int i = 0; i < 120; ++i) {
+            const int t = 2 + i % 6;
+            fast.observe(false, t, t - 1, 0, 10.0 + 7.0 * t);
+            slow.observe(false, t, t - 1, 0, 4.0 + 0.5 * t);
+        }
+        bool differs = false;
+        for (int t = 1; t <= DraftPolicy::kMaxT; ++t)
+            differs = differs || fast.cost_ms(t) != slow.cost_ms(t);
+        check(differs, "timed (the default): the costs do follow the measured round times");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
