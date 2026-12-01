@@ -17,25 +17,42 @@ const ExpertLayout& expert_layout() { return g_layout; }
 
 int cpu_isa_cap() { return 3; }   // no cap
 
-bool cpu_avx512_ok() {
-    static const bool ok = [] {
-        if (cpu_isa_cap() < 3) return false;
+namespace {
+// One CPUID probe for both AVX-512 answers: `core` is the set the i-quant and NVFP4 row kernels execute, `vbmi` adds
+// the one feature the Q2_0 rows and the q8_1 quantizer need (vpmultishiftqb). A CPU can have the first and not the
+// second, and the two answers are not interchangeable: running a VBMI instruction there is an illegal instruction.
+struct Avx512 {
+    bool core = false;
+    bool vbmi = false;
+};
+
+const Avx512& avx512_probe() {
+    static const Avx512 a = [] {
+        Avx512 out;
+        if (cpu_isa_cap() < 3) return out;
         unsigned r[4] = {0, 0, 0, 0};
         auto cpuid = [&](unsigned leaf, unsigned sub) { platform::cpuid(leaf, sub, r); };
         cpuid(0, 0);
-        if (r[0] < 7) return false;
+        if (r[0] < 7) return out;
         cpuid(1, 0);
-        if (!((r[2] >> 27) & 1u)) return false;             // OSXSAVE
+        if (!((r[2] >> 27) & 1u)) return out;               // OSXSAVE
         const unsigned long long xcr0 = platform::xgetbv0();
-        if ((xcr0 & 0xE6) != 0xE6) return false;          // the OS saves the AVX-512 state
+        if ((xcr0 & 0xE6) != 0xE6) return out;             // the OS saves the AVX-512 state
         cpuid(7, 0);
         const unsigned ebx = r[1], ecx = r[2];
-        // F, BW, VL, VNNI, VBMI, and BMI2 (the i-quant rows' sign masks)
-        return ((ebx >> 16) & 1u) && ((ebx >> 30) & 1u) && ((ebx >> 31) & 1u) && ((ecx >> 11) & 1u) && ((ecx >> 1) & 1u) &&
-               ((ebx >> 8) & 1u);
+        const bool base = ((ebx >> 16) & 1u) && ((ebx >> 17) & 1u) && ((ebx >> 30) & 1u) && ((ebx >> 31) & 1u) &&
+                          ((ecx >> 11) & 1u) && ((ebx >> 8) & 1u);   // F, DQ, BW, VL, VNNI, BMI2
+        out.core = base;
+        out.vbmi = base && ((ecx >> 1) & 1u);                        // + VBMI
+        return out;
     }();
-    return ok;
+    return a;
 }
+}  // namespace
+
+bool cpu_avx512_core_ok() { return avx512_probe().core; }
+
+bool cpu_avx512_ok() { return avx512_probe().vbmi; }
 
 bool cpu_avx2_ok() {
     static const bool ok = [] {

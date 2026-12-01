@@ -304,10 +304,13 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::warn("basalt generate", "PCIe probe failed -> pcie_frac default %.2f", base);
         }
     }
-    if (!basalt::kernels::cpu::cpu_avx512_ok())
+    if (!basalt::kernels::cpu::cpu_avx512_core_ok())
         basalt::log::warn("basalt generate", "this CPU has no AVX-512: the expert kernels run on %s "
                              "(multi-token for the i-quant gate/up rows)",
                      !basalt::kernels::cpu::cpu_avx2_ok() ? "ggml-cpu vec_dot (no AVX2)" : "AVX-2");
+    else if (!basalt::kernels::cpu::cpu_avx512_ok())
+        basalt::log::info("basalt generate", "no AVX512-VBMI: the Q2_0 rows and the q8_1 quantizer run on AVX-2, "
+                             "the i-quant and NVFP4 rows on AVX-512 (--exp avx512_core_rows=1 for those rows here)");
 
     context.o = &o;
     context.ppl_base = &ppl_base;

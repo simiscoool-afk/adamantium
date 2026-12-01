@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
         print |= a == "--print";
         bench |= a == "--bench";
     }
-    if (!cpu::cpu_avx512_ok()) {
+    if (!cpu::cpu_avx512_core_ok()) {   // these rows need the core set, not VBMI: they run on a VBMI-less CPU
         std::printf("iq_avx512_test SKIPPED: this CPU lacks the AVX-512 set the kernels need\n");
         return 0;
     }

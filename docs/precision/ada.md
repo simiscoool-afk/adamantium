@@ -79,11 +79,19 @@ The test's unchecked `cudaMalloc` is still worth fixing on its own: on a full ca
 a memory problem into a cuBLAS error, which reads as a broken kernel to whoever runs the
 suite next — that is precisely the detour this page just spent a week on.
 
-**`iq_avx512_test` passing on this box is not a result.** It checks `cpu_avx512_ok()` itself
-and prints `SKIPPED` and returns 0 when the gate declines, which it does here: the CPU is
-Cascade Lake, with AVX-512 VNNI but neither VBMI nor VBMI2. Its `Passed 0.00 sec` under
-`ctest -L avx512` is a green-looking skip, and CI excludes the label entirely
-(`ctest -L cpu -LE avx512`), so those kernels have been executed on no machine at all.
+**`iq_avx512_test` passing on this box used to be a non-result.** It printed `SKIPPED` and
+returned 0 whenever `cpu_avx512_ok()` declined, and that gate required VBMI — which this CPU
+(Cascade Lake: F/DQ/BW/VL/VNNI and BMI2, no VBMI, no VBMI2) does not have. Its `Passed 0.00 sec`
+under `ctest -L avx512` was a green-looking skip, and CI excludes the label entirely
+(`ctest -L cpu -LE avx512`).
+
+The gate is now split, because the i-quant and NVFP4 row kernels hold no VBMI instruction:
+`cpu_avx512_core_ok()` answers F/DQ/BW/VL/VNNI+BMI2 and `cpu_avx512_ok()` adds VBMI, from one
+CPUID probe. With that, the test runs here — the dot-row words hash to their frozen values for
+IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S and IQ2_S, and `nvfp4_cpu_rows_test`'s AVX-512 modes match a
+double reference (max abs 4.1e-07 down, 1.46e-06 gate/up). What did **not** become safe: the Q2_0
+rows and the q8_1 quantizer in `expert.cpp` use `vpmultishiftqb` (VBMI), and relaxing one shared
+gate for them faults on this CPU — measured, `SIGILL` at `q2_0_gguf_rows_multi`.
 
 So the first bullet above is answered for the suite — 182 of the 184 tests pass on sm_86 with a card to
 themselves, and the one failure is a named kernel defect at one width — and the rest of
@@ -107,6 +115,7 @@ SM-count fast-path sweep. Nothing on this page's Ada side has been run here at a
 | Native GR RMSNorm weight prefetch | Loads gamma values before the original input reduction for supported row widths, then uses them in the output pass; the input accumulation loop is unchanged | `native_gr_norm_parity` matches the previous kernel bitwise and compares against a double-precision CPU reference. Development A/B at 450 W: 2560 columns, baseline→prefetch 2.769→2.493 µs; 4096 columns, 2.615→2.683 µs. Results vary by width; no end-to-end speed claim. Technique follows NInfer Apache-2.0 commit `9954867a`; no source was copied. |
 | Native MMQ expert gather and output map | One grouped gather handles each native expert group after waits on its staged slots; identity row destinations are derived from expert bounds instead of a per-run iota buffer | Weight bytes and MMQ arithmetic are unchanged. Grouped/per-expert parity passed; IQ4_XS focused memcheck and racecheck reported zero errors and hazards. A deployed-pack memcheck completed a 511-token prefill and reached verify capture, then timed out without a sanitizer summary; it is incomplete. |
 | Shared expert gate/up MMVQ pair | One launch handles two same-format Q8_0 or Q6_K projections over the same Q8_1 inputs; each output uses the existing exact-layout MMVQ row and reduction code | CPU reference and focused GPU parity pass; final-binary deployed-pack greedy check passed 900 tokens across 3 requests. Pair eligibility is restricted to 2–8 columns, exact multi-column mode, and a shared stream; other calls keep the prior launches. One matched development A/B at 450 W used the deployed IQ4_XS pack, profile `c31d790a…`, 7,461 resident slots, CPU share 0.60, PCIe share 0.55, context 262144, int8 KV, spec 4, chunk 32768, seed 1: 4096-token prefill 2777.34→2775.68 ms; decode conversion 152.396→153.537 ms, struct 232.277→234.923 ms, prose 152.182→152.530 ms; struct verify window 17.197→17.003 ms and verify 14.096→13.905 ms (58.15→58.81 tokens/s). This is one development pair with mixed small changes; it does not establish a general speedup. Full-model memcheck is incomplete. BF16 quality comparison is pending because a usable BF16 reference run was unavailable. |
+| AVX-512 CPU row kernels on a CPU without VBMI (`--exp avx512_core_rows=1`) | The i-quant (`iq_avx512.cpp`) and NVFP4 (`nvfp4_avx512.cpp`) row kernels are chosen by the core AVX-512 set; the Q2_0 rows, the q8_1 quantizer, the IQ1_S and exact-SwiGLU kernels and the ggml AVX-512 dots stay behind the VBMI check | Off by default, and not bitwise equal to the AVX-2 rows it replaces: the rows match their frozen hashes and a double reference, but a machine with the core set and no VBMI answers differently once they are chosen. PPL/KLD against the BF16 reference and a decode tok/s A/B with the VRAM/peer/CPU split are pending — both need a window with the card to itself, labelled with the power limit. The kernels left on the VBMI gate have no CPU-only test that reaches them. |
 | Decode CPU/PCIe miss split (`--exp pcie_balance=1`) | The per-layer fit changes the fixed 1.85 factor to a linear pool-rate factor from 1.85 at 30 GB/s to 0.8 at 12 GB/s; the rounded PCIe share cap rises from 0.60 to 0.95 | Scheduling changes which expert misses run on CPU versus GPU. Expert arithmetic is unchanged, but accumulation order and output numerics may change. BF16 quality validation and Ada performance measurements are pending; no quality or speed claim is made. |
 
 ### 0.3.1 paths
