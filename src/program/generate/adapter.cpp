@@ -11,6 +11,7 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
+#include "basalt/program/cli_sampling.hpp"
 #include "basalt/program/options.hpp"
 #include "basalt/protocol.hpp"
 #include <cuda_runtime.h>
@@ -76,7 +77,8 @@ struct AdapterTimes {
 /// read, the reused positions counted as read and left out of the speed.
 bool adapter_prompt(basalt::model::ModelSession& sess, const std::vector<int32_t>& toks,
                     const std::vector<AdapterImage>& images, int32_t& next, int64_t& pos, AdapterTimes& tm,
-                    std::string& err, float* logits = nullptr, size_t reuse = 0, bool report = false) {
+                    std::string& err, float* logits = nullptr, size_t reuse = 0, bool report = false,
+                    const basalt::kernels::SamplerParams* sampling = nullptr) {
     const auto t0 = Clock::now();
     pos = (int64_t) reuse;
     int64_t total = (int64_t) toks.size();
@@ -156,6 +158,7 @@ bool adapter_prompt(basalt::model::ModelSession& sess, const std::vector<int32_t
         dr.n_tokens = 1;
         dr.pos = pos;
         dr.next_token = &next;
+        dr.sampling = sampling;   // the token after the prompt is drawn, not argmax'd, when a sampler was given
         std::vector<float> diag_row;
         if (g_diag_logits && logits == nullptr) {
             diag_row.resize((size_t) g_n_vocab);
@@ -175,11 +178,12 @@ bool adapter_prompt(basalt::model::ModelSession& sess, const std::vector<int32_t
 
 }  // namespace
 
-// The CLI path of a session model: greedy decode of a pre-tokenized prompt, one `T <id>` line per token.
-// Each --image's embedding block goes before the prompt token at its --image-at index.
+// The CLI path of a session model: decode of a pre-tokenized prompt, greedy unless `sampling` says otherwise,
+// one `T <id>` line per token. Each --image's embedding block goes before the prompt token at its --image-at index.
 int adapter_generate(basalt::model::LoadedModel& loaded, const std::vector<int64_t>& prompt, int64_t max_new,
                             const std::vector<int64_t>& stop_ids, const std::vector<std::string>& images,
-                            const std::vector<int64_t>& image_at, const std::vector<int64_t>& oracle, bool teacher) {
+                            const std::vector<int64_t>& image_at, const std::vector<int64_t>& oracle, bool teacher,
+                            const basalt::kernels::SamplerParams& sampling) {
     std::unique_ptr<basalt::model::ModelSession> sess;
     const basalt::model::Result mr = loaded.make_session(sess);
     if (!mr.ok()) {
@@ -216,7 +220,7 @@ int adapter_generate(basalt::model::LoadedModel& loaded, const std::vector<int64
     AdapterTimes tm;
     std::string err;
     const auto t0 = Clock::now();
-    if (!adapter_prompt(*sess, toks, blocks, next, pos, tm, err)) {
+    if (!adapter_prompt(*sess, toks, blocks, next, pos, tm, err, nullptr, 0, false, &sampling)) {
         basalt::log::error("basalt generate", "%s", err.c_str());
         return 1;
     }
@@ -261,6 +265,7 @@ int adapter_generate(basalt::model::LoadedModel& loaded, const std::vector<int64
         dr.tokens = window.data();
         dr.n_tokens = T;
         dr.pos = pos;
+        dr.sampling = &sampling;   // the draws are numbered from `pos` by the engine, so a seed gives one text
         (T > 1 ? dr.row_tokens : dr.next_token) = rows.data();
         if (g_diag_logits) {
             diag_rows.resize((size_t) cap * (size_t) g_n_vocab);
@@ -375,7 +380,13 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         std::vector<int64_t> oracle;
         if (const auto code = cli::load_spec_oracle(o.spec_oracle, oracle)) return *code;
         if (o.diag_teacher && oracle.empty()) return fatal_start_error("--diag-teacher needs --spec-oracle");
-        return adapter_generate(*loaded, o.tokens, o.max_new, stop, o.images, o.image_at, oracle, o.diag_teacher);
+        const basalt::kernels::SamplerParams sampling = basalt::program::cli_sampling_params(o);
+        if (sampling.greedy) basalt::log::info("basalt generate", "sampling greedy");
+        else basalt::log::info("basalt generate", "sampling temperature=%g top_k=%d top_p=%g seed=%llu",
+                               (double) sampling.temperature, sampling.top_k, (double) sampling.top_p,
+                               (unsigned long long) sampling.seed);
+        return adapter_generate(*loaded, o.tokens, o.max_new, stop, o.images, o.image_at, oracle, o.diag_teacher,
+                                sampling);
     } catch (const std::exception& e) {
         return fatal_start_error(e.what());
     }

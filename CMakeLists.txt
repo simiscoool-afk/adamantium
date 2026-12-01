@@ -1115,6 +1115,16 @@ target_link_libraries(quality_suite_test PRIVATE platform warnings)
 basalt_embed_manifest(quality_suite_test)
 basalt_cpu_test(NAME quality_suite_test COMMAND quality_suite_test)
 set_tests_properties(quality_suite_test PROPERTIES TIMEOUT 60)
+# The CLI's sampling flags reach the sampler. This ran the argmax and ignored --seed and --temperature, and
+# nothing about the output said so: the same prompt gave text either way. The test drives the real parser, so a
+# flag that stops reaching CommonOptions fails here rather than on a card months later.
+add_executable(cli_sampling_test tests/program/cli_sampling_test.cpp src/program/cli/arguments.cpp
+                                 src/program/cli/tokens.cpp)
+target_include_directories(cli_sampling_test PRIVATE src/program include)
+target_link_libraries(cli_sampling_test PRIVATE platform warnings)
+basalt_cpu_test(NAME cli_sampling_test COMMAND cli_sampling_test)
+set_tests_properties(cli_sampling_test PROPERTIES TIMEOUT 60)
+
 add_executable(multi_gpu_plan_test tests/program/multi_gpu_plan_test.cpp)
 target_link_libraries(multi_gpu_plan_test PRIVATE engine_session warnings)
 basalt_embed_manifest(multi_gpu_plan_test)
