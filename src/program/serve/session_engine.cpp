@@ -45,9 +45,10 @@ public:
             const basalt::model::Result r = model_.make_session(s);
             if (!r.ok()) { basalt::log::error("basalt serve", "%s", r.message.c_str()); return 1; }
         }
-        // one policy for the solo windows and one for the batch windows, whose rounds cost differently
-        policy.emplace(session().max_window());
-        bpolicy.emplace(session().max_window());
+        // one policy for the solo windows and one for the batch windows; both untimed, so a greedy reply does not
+        // depend on how fast the machine was
+        policy.emplace(session().max_window(), 0.03, false);
+        bpolicy.emplace(session().max_window(), 0.03, false);
         if (o.batch > 0) {
             bs.resize((size_t) o.batch);
             slot_sampling_.resize((size_t) o.batch);

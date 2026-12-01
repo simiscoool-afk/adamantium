@@ -14,7 +14,14 @@
 // and takes the lookup window only when its best E/cost beats the MTP's by `margin`. Costs are the measured round
 // times: a scale that follows every round times a base per window size that follows that size's rounds (sizes not
 // measured lately are inferred from the ones that were, or scaled by a prior shape), so the policy adapts to the
-// machine and the context length, and the costs of sizes not taken lately move with the ones taken. It only chooses which drafts to verify: the output is unchanged.
+// machine and the context length, and the costs of sizes not taken lately move with the ones taken. It only chooses
+// which drafts to verify: the output is unchanged.
+//
+// A round's shape moves the adaptive tier's rounds (they count windows), and where the experts are when a token runs
+// changes its rounding, so a policy that reads the clock makes a greedy reply depend on the machine's momentary
+// speed. With `timed` false the round times are not read at all: every round costs the prior shape of its size, the
+// picks follow the drafts' outcomes alone, and the same session history gives the same windows on every run. The
+// engine runs its policies that way.
 //
 // A drafter that makes all its drafts in one pass and states each one's chance of acceptance (a block drafter with a
 // confidence head) lets the window be chosen after the drafts are known, from the same costs:
@@ -35,7 +42,9 @@ public:
     static constexpr int kMaxT = 8;
     static constexpr int kBuckets = 4;
 
-    explicit DraftPolicy(int max_t, double margin = 0.03);
+    /// `timed` false: round times are not read, every round costs the prior shape of its size, so the picks follow the
+    /// drafts' outcomes alone (the same tokens give the same windows on every run).
+    explicit DraftPolicy(int max_t, double margin = 0.03, bool timed = true);
 
     struct Pick {
         bool lookup = false;
@@ -67,6 +76,7 @@ private:
 
     int max_t_;
     double margin_;
+    bool timed_;
     double scale_ = 0.0;                                   // round ms = scale x base(size)
     std::array<double, kMaxT + 1> base_{}, base_n_{};      // by window size; rounds behind it
     std::array<long, kMaxT + 1> seen_{};                   // the round each size was last measured
