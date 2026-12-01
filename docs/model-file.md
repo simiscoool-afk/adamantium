@@ -21,6 +21,12 @@ python3 tools/convert/convert.py --gguf MODEL-00001-of-0000N.gguf --mmproj MMPRO
 `--help` describes every input. `--compat-bf16` converts GGUF projections stored as BF16 in another type. A pack built this way
 without the official tuned drafter is slower than the official file.
 
+A GGUF is converted by the rules of its `general.architecture`, and only if this tool has a rule set for that
+name: `--gguf` stops with the architecture it found and the list it knows, rather than applying the nearest
+family's rules. A mapping invented for another model yields a pack of the right shape holding the wrong tensors —
+it loads, it answers, and nothing says the mapping was guessed. A source with no `general.architecture` is refused
+for the same reason: a missing name is not evidence for any one family.
+
 A single file cut out of a split download keeps that download's `split.count` and `split.tensors.count`, which describe
 the model it came from rather than the file. It opens as a whole model when every tensor it declares lies inside it,
 and is refused as cut short otherwise; the shards of a split model are still checked against those keys.

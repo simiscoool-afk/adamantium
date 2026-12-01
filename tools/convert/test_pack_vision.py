@@ -20,7 +20,7 @@ def gguf(entries, tensors=b"", n_tensors=0):
     return b"GGUF" + struct.pack("<IQQ", 3, n_tensors, len(entries)) + b"".join(entries) + tensors
 
 
-ENTRIES = [kv("general.architecture", 8, s(b"qwen")), kv("split.count", 4, struct.pack("<I", 3)),
+ENTRIES = [kv("general.architecture", 8, s(b"qwen4exp")), kv("split.count", 4, struct.pack("<I", 3)),
            kv("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 2) + s(b"a") + s(b"bb")),
            kv("x.f", 9, struct.pack("<IQ", 6, 2) + b"\0" * 8)]
 

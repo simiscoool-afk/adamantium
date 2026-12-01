@@ -273,7 +273,10 @@ def convert(a) -> None:
         paths = source_paths(a.gguf)
     except S.ConvertError as e:
         die(str(e))
-    arch = A.for_architecture(source_architecture(paths[0]))
+    try:
+        arch = A.for_architecture(source_architecture(paths[0]))
+    except A.UnknownArchitecture as e:
+        die(str(e))
     if not arch.side_sections:
         given = [o for o, v in (("--mmproj", a.mmproj and not arch.mmproj_only), ("--mtp-source", a.mtp_source), ("--mtp-dense", a.mtp_dense),
                                 ("--draft-vocab", a.draft_vocab))
@@ -877,7 +880,10 @@ def main():
         ap.error("--gguf is required")
     if not Path(a.gguf[0]).is_file():
         ap.error(f"missing input: {a.gguf[0]}")
-    arch = A.for_architecture(source_architecture(Path(a.gguf[0])))
+    try:
+        arch = A.for_architecture(source_architecture(Path(a.gguf[0])))
+    except A.UnknownArchitecture as e:
+        ap.error(str(e))
     if arch.side_sections:
         a.name = a.name or arch.default_name(a.gguf[0], {}, bool(a.sections_from))
         if not a.no_vision and not a.mmproj and not a.sections_from:
