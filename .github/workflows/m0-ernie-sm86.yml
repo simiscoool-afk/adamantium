@@ -1,0 +1,136 @@
+# M0: does upstream's ERNIE model build for Ampere at all?
+#
+# The ERNIE cost study (~/engine-work/ernie-port-cost-2026-12-01.md) found that only `ernie55_kernels` has ever been
+# compiled for sm_86 — the model's session.cpp has not — and that the single sm_90-or-newer instruction anywhere in
+# the ERNIE CUDA is `cp.async.bulk.prefetch.L2.global`, inside `#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900`.
+# That leaves one cheap, falsifiable question, and CI can answer it WITHOUT the 0.6.x rebase: take upstream at a
+# pinned SHA, configure for one architecture and one model, and build it.
+#
+# Two things make the result mean something:
+#   - a CONTROL. The same job builds a model this fork already ships on Ampere. If the control fails, the job is
+#     broken and nothing has been learned about ERNIE — that is the difference between a measurement and a red tick.
+#   - it is `workflow_dispatch` only. Nothing in ci.yml changes, no PR gains a required check, and merging this file
+#     would add a manual probe, not a gate.
+#
+# Read the outcome in VERDICT.md (uploaded with every run):
+#   control=0 m0=0  -> ERNIE compiles for Ampere; the port cost is the rebase, not the compiler.
+#   control=0 m0!=0 -> the first real error list for an Ampere ERNIE, with the file and line that produced it.
+#   control!=0      -> this job failed; ignore the m0 line entirely.
+
+name: m0-ernie-sm86
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_sha:
+        description: upstream basalt SHA to probe
+        default: c4556f219e94d424a76711e65e528cc457949f45
+      arch:
+        description: CMAKE_CUDA_ARCHITECTURES to attempt (86 = this fork's Ampere box)
+        default: "86"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m0-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CUDA_VERSION: "13.0.2"        # the same version ci.yml installs, so a pass here is a pass on our toolchain
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ env.CUDA_VERSION }}
+
+      - name: Fetch upstream at the pinned SHA
+        run: |
+          set -e
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/jesdga95/basalt
+          git -C upstream fetch -q --depth 1 origin "${{ inputs.upstream_sha }}"
+          git -C upstream checkout -q --detach FETCH_HEAD
+          git -C upstream log -1 --format='upstream %h %ad %s' --date=short
+          grep -n "set(BASALT_BUILTIN_MODELS" upstream/cmake/models.cmake || true
+
+      - name: Configure (one model, one architecture)
+        run: |
+          set +e
+          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES="${{ inputs.arch }}" \
+            -DBASALT_MODELS=ernie55 > configure.log 2>&1
+          rc=$?
+          echo "configure rc=$rc"
+          tail -30 configure.log
+          exit $rc
+
+      - name: Which ERNIE targets this configure produced
+        run: |
+          set +e
+          ninja -C build -t targets all 2>/dev/null | grep -i ernie | head -30 | tee ernie-targets.txt
+          echo "ernie targets listed: $(wc -l < ernie-targets.txt)"
+
+      - name: "Control — build a model this fork already ships on sm_86"
+        id: control
+        run: |
+          set +e
+          cmake --build build --target model_qwen4exp -j "$(nproc)" -- -k 0 > control.log 2>&1
+          rc=$?
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          echo "control (model_qwen4exp) rc=$rc; compiler errors: $(grep -c 'error:' control.log || true)"
+          exit 0
+
+      - name: "M0 — build model_ernie55 for this architecture"
+        id: m0
+        run: |
+          set +e
+          cmake --build build --target model_ernie55 -j "$(nproc)" -- -k 0 > m0.log 2>&1
+          rc=$?
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          echo "m0 (model_ernie55) rc=$rc; compiler errors: $(grep -c 'error:' m0.log || true)"
+          exit 0
+
+      - name: Verdict
+        run: |
+          c="${{ steps.control.outputs.exit }}"; m="${{ steps.m0.outputs.exit }}"
+          {
+            echo "## M0 — model_ernie55 at sm_${{ inputs.arch }}"
+            echo "- upstream SHA: ${{ inputs.upstream_sha }}"
+            echo "- control (model_qwen4exp): exit $c"
+            echo "- m0 (model_ernie55): exit $m"
+            echo "- \`error:\` lines in m0.log: $(grep -c 'error:' m0.log || true)"
+            echo '```text'
+            grep -m 30 -E "error:|FAILED:" m0.log || echo "(no compiler errors in m0.log)"
+            echo '```'
+          } | tee VERDICT.md
+          echo "-----"; cat VERDICT.md
+          if [ "$c" != "0" ]; then
+            echo "::error title=Control failed::model_qwen4exp did not build, so this job cannot answer anything about ERNIE. Fix the job; do not read a porting obstacle into it."
+            exit 1
+          fi
+          if [ "$m" != "0" ]; then
+            echo "::warning title=M0 answered (negative)::model_ernie55 did NOT build for sm_${{ inputs.arch }} — the errors are in VERDICT.md and m0.log"
+          else
+            echo "::notice title=M0 answered (positive)::model_ernie55 BUILT for sm_${{ inputs.arch }} — an Ampere ERNIE is a rebase problem, not a compiler problem"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: m0-sm${{ inputs.arch }}-logs
+          path: |
+            VERDICT.md
+            configure.log
+            ernie-targets.txt
+            control.log
+            m0.log
+          if-no-files-found: warn
+          retention-days: 30
