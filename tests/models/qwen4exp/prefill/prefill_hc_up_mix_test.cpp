@@ -8,7 +8,11 @@
 //   4. output hashes of both paths (FNV-1a over the three images);
 //   5. unless --no-bench: us per call, TFLOP/s of the product and GB/s of the bytes moved, against the two steps.
 //
-//     build/prefill_hc_up_mix_test [--no-bench]
+//     build/prefill_hc_up_mix_test [--no-bench] [--widths 128,129,130]
+//
+// `--widths` replaces section 1's width list, so a bug at one width can be compared with its neighbours without
+// editing the test. Widths must be ones the fused kernel takes (33..27798; the inputs are sized for one long chunk);
+// the other sections are unaffected.
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
@@ -19,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <string>
@@ -107,6 +112,30 @@ int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
     const int64_t TM = 27798;   // one chunk of a long prompt
+    // section 1's widths: the default set, or the ones --widths names
+    std::vector<int64_t> widths = {P::kUpMixMinT, 64, 100, 127, 128, 129, 1000, 4099, 16384, TM};
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) != "--widths") continue;
+        if (++i >= argc) { std::printf("FAIL: --widths needs a comma-separated list\n"); return 1; }
+        const std::string list(argv[i]);
+        widths.clear();
+        for (size_t p = 0; p <= list.size();) {
+            const size_t c = list.find(',', p);
+            const std::string one = list.substr(p, c == std::string::npos ? std::string::npos : c - p);
+            const long long v = std::strtoll(one.c_str(), nullptr, 10);
+            if (one.empty() || (int64_t) v < P::kUpMixMinT || (int64_t) v > TM) {
+                std::printf("FAIL: --widths: '%s' is not a width the fused kernel takes (%lld..%lld)\n", one.c_str(),
+                            (long long) P::kUpMixMinT, (long long) TM);
+                return 1;
+            }
+            widths.push_back(v);
+            if (c == std::string::npos) break;
+            p = c + 1;
+        }
+        std::printf("section 1 widths (from --widths):");
+        for (const int64_t t : widths) std::printf(" %lld", (long long) t);
+        std::printf("\n");
+    }
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);
     // inputs as the prompt path has them: lo16 = bf16(silu(lo / 4)), R the residual rows, rs their norms' scales,
@@ -153,7 +182,6 @@ int main(int argc, char** argv) {
     };
 
     // ---------------------------------------------------------------- 1. bitwise vs the two steps
-    const int64_t widths[] = {P::kUpMixMinT, 64, 100, 127, 128, 129, 1000, 4099, 16384, TM};
     for (int wsel = 0; wsel < 2; ++wsel) {
         const uint16_t* W = wsel == 0 ? dwu : (const uint16_t*) wq;
         for (int64_t T : widths) {
