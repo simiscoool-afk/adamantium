@@ -3,6 +3,9 @@
 An architecture says how its source tensors are stored in the pack (the float form the engine reads, tensors that get
 a section of their own), which optional sections it carries, and the license, sampling defaults and extra `meta` keys.
 Everything else (tokenizer, dense/gguf, experts, container) is shared.
+
+A source whose `general.architecture` has no entry here is refused by `for_architecture`: rules for one family
+applied to another produce a pack that loads and answers with wrong output.
 """
 from __future__ import annotations
 
@@ -54,7 +57,19 @@ def register(arch: Arch, *names: str) -> None:
         REGISTRY[n] = arch
 
 
+class UnknownArchitecture(Exception):
+    """`general.architecture` names a family this tool has no rules for.
+
+    The alternative — applying another family's rules — yields a pack that carries the wrong tensor mapping and
+    still reports success, so refusing is the only answer that cannot be mistaken for a conversion."""
+
+
 def for_architecture(name) -> Arch:
-    """The rules for `general.architecture`; an architecture without its own entry is converted as Flash-Next."""
+    """The rules for `general.architecture`. A family without its own entry is refused, not guessed at."""
     from . import qwen4exp  # noqa: F401  (registers itself)
-    return REGISTRY.get(name) or REGISTRY["qwen4exp"]
+    arch = REGISTRY.get(name) if name else None
+    if arch is None:
+        raise UnknownArchitecture(
+            f"no conversion rules for architecture {name!r}; this tool knows {', '.join(sorted(REGISTRY))}, "
+            f"and another family's tensors do not map through them")
+    return arch

@@ -40,7 +40,7 @@ class ConvertTest(unittest.TestCase):
         self.t = t
         rng = np.random.default_rng(0)
         g = GGUFWriter()
-        g.add("general.architecture", "qwen")
+        g.add("general.architecture", "qwen4exp")
         g.add("general.quantized_by", "Someone")
         g.add("qwen.block_count", N_LAYERS, "u32")
         g.add("qwen.rope.freqs", [0.5, 1.5], "array:f32")
@@ -241,7 +241,7 @@ class ConvertTest(unittest.TestCase):
 
     def test_router_not_bf16_is_refused(self):
         g = GGUFWriter()
-        g.add("general.architecture", "qwen")
+        g.add("general.architecture", "qwen4exp")
         g.add_f32("blk.0.ffn_gate_inp.weight", np.full((8, N_EXPERT), 0.10001, dtype=np.float32))
         for role, shape in (("gate", (3, 2, N_EXPERT)), ("up", (3, 2, N_EXPERT)), ("down", (2, 3, N_EXPERT))):
             g.add_f32(f"blk.0.ffn_{role}_exps.weight", np.zeros(shape, dtype=np.float32))
@@ -251,6 +251,22 @@ class ConvertTest(unittest.TestCase):
         self.assertIn("requires BF16", str(cm.exception))
         self.assertFalse((self.t / "out.basalt").exists())
         self.assertFalse((self.t / "out.basalt.partial").exists())
+
+    def test_a_foreign_family_is_refused_before_any_pack_is_written(self):
+        # The regression: an unrecognised `general.architecture` used to fall through to Flash-Next's rules and
+        # build a pack silently. "ernie5_5" is the architecture of the ERNIE-5.5-Flash GGUF shards on the
+        # maintainer's box; "qwen35moe" is a Qwen3.6-35B-A3B quant. Neither is Flash-Next.
+        for arch in ("ernie5_5", "qwen35moe"):
+            with self.subTest(arch=arch):
+                g = GGUFWriter()
+                g.add("general.architecture", arch)
+                g.add_f32("blk.0.attn_norm.weight", np.zeros(8, dtype=np.float32))
+                out = self.t / f"foreign-{arch}.basalt"
+                with self.assertRaises(SystemExit) as cm:
+                    convert.convert(self.args(gguf=[str(g.write(self.t / f"{arch}.gguf"))], out=str(out)))
+                self.assertIn(arch, str(cm.exception), "the message names what was refused")
+                self.assertFalse(out.exists(), "and nothing is written")
+                self.assertFalse(Path(str(out) + ".partial").exists())
 
     def test_draft_vocab_needs_the_drafter(self):
         (self.t / "dv.bin").write_bytes(np.array([0, 1], dtype="<i4").tobytes())
@@ -263,7 +279,7 @@ class ConvertTest(unittest.TestCase):
         rng = np.random.default_rng(7)
         blk = {"Q5_K": 176, "Q6_K": 210}
         g = GGUFWriter()
-        g.add("general.architecture", "qwen")
+        g.add("general.architecture", "qwen4exp")
         g.add("qwen.block_count", len(gu_types), "u32")
         g.add("tokenizer.ggml.tokens", TOKENS)
         g.add_f32("token_embd.weight", self.embd)
@@ -298,7 +314,7 @@ class ConvertTest(unittest.TestCase):
     def test_gate_up_of_two_types_write_a_v7_layout(self):
         g = GGUFWriter()
         rng = np.random.default_rng(1)
-        g.add("general.architecture", "qwen")
+        g.add("general.architecture", "qwen4exp")
         g.add("qwen.block_count", 2, "u32")
         g.add("tokenizer.ggml.tokens", TOKENS)
         g.add_f32("token_embd.weight", self.embd)
