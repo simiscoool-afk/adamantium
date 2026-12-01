@@ -38,24 +38,55 @@ Ampere is not yet validated. The sm_86 build compiles; still open on Ampere hard
 ### The suite on sm_86, first run
 
 The engine's test suite had never been run on this fork's hardware, because CI has no
-GPU: its test step is `ctest -L cpu`, which leaves the 104 `gpu`-labelled tests unrun on
-either architecture. A first full run on the Ampere box — an RTX 3080 Ti and a 3060, with
-the production server holding most of both cards (~1 GiB free) — **passed 175 of 187**.
+GPU: its test step is `ctest -L cpu`, which leaves the `gpu`-labelled tests unrun on either
+architecture. They have now been run on the Ampere box — an RTX 3080 Ti and a 3060, power
+limits 250 W and 150 W — with the cards to themselves (the production server stopped, 11.9
+GiB free on each): **101 of the 103 `gpu` tests pass, 1 skips, 1 fails**, and **all 81
+`cpu` tests pass** (1 skip, `ffmpeg_abi_test`).
 
-Eleven of the twelve failures are the card being full: nine report `out of memory` at
-`cudaMalloc`, and `gdn_head_split_parity` passes when repeated on its own.
+The same suite run *beside* the serving engine fails 11-12 tests instead, nine of them
+`out of memory` at `cudaMalloc`. That difference is the card being full, not the code.
 
-One is not explained by memory and stays open. `prefill_hc_up_mix_test` fails with
-`prefill gemm: cublasGemmEx: cuBLAS status 7` identically on both cards, in five seconds,
-while the tensors it allocates come to tens of megabytes. Status 7 is what cuBLAS answers
-to a bad parameter or a null pointer — and the test's `cudaMalloc` calls are unchecked, so
-a starved allocation would reach the GEMM as a null pointer and look exactly like this.
-Which of the two it is needs a run with a card to itself; until then it is not evidence of
-a kernel defect, and it is not cleared either. That unchecked `cudaMalloc` is worth fixing
-on its own: on a full card it turns a memory problem into a cuBLAS error, which reads as a
-broken kernel to whoever runs the suite next.
+**The one real failure is `prefill_hc_up_mix_test`, and it is a kernel defect at a single
+width.** With an empty card it does not report `cuBLAS status 7` at all. It fails two checks,
+both at `T = 129`:
 
-So the first bullet above is partly answered — 175 checks pass on sm_86 — and the rest of
+```
+bf16       T=129   outputs differing from the two steps: 184621 of 1320960
+8-bit copy T=129   outputs differing from the two steps: 170002 of 1320960
+```
+
+Every other width it tries is bitwise equal — 33, 64, 100, 127, 128, 1000, 4099, 16384,
+27798 — as are the CPU-double comparison (max abs 2.864e-07 on both paths), the width and
+position-independence check, and the `T=4099` hash, where the fused path and the two steps
+agree exactly. So the fused `gr_up_mix` is not inaccurate in general: at 129 rows it stops
+producing the two steps' result, for about one output value in seven.
+
+129 is the first width that needs a second tile, and it is the only two-tile width the test
+lists whose first tile is exactly full, which is where to look (`fused_gr.cu`: 128 rows per
+launch, 4 streams x 32 columns, with the tokens sliced when the shared-memory slice does not
+fit). Unconfirmed: 4099 and 1000 both clear 128 and pass, so a plain "more than one tile"
+theory is wrong, and the widths around 129 have not been probed one by one.
+
+Two things this closes. An earlier run beside the server saw
+`prefill gemm: cublasGemmEx: cuBLAS status 7` here; that symptom did not reappear on an
+empty card, so it was the full card, exactly as suspected — and the allocation-starvation
+reading of the failure is now ruled out as well, because with 11.9 GiB free the test fails
+the same way on both the current tree and an older one. Identical failure on both trees
+means it is not a regression; it has been there since the kernel was written.
+
+The test's unchecked `cudaMalloc` is still worth fixing on its own: on a full card it turns
+a memory problem into a cuBLAS error, which reads as a broken kernel to whoever runs the
+suite next — that is precisely the detour this page just spent a week on.
+
+**`iq_avx512_test` passing on this box is not a result.** It checks `cpu_avx512_ok()` itself
+and prints `SKIPPED` and returns 0 when the gate declines, which it does here: the CPU is
+Cascade Lake, with AVX-512 VNNI but neither VBMI nor VBMI2. Its `Passed 0.00 sec` under
+`ctest -L avx512` is a green-looking skip, and CI excludes the label entirely
+(`ctest -L cpu -LE avx512`), so those kernels have been executed on no machine at all.
+
+So the first bullet above is answered for the suite — 182 of the 184 tests pass on sm_86 with a card to
+themselves, and the one failure is a named kernel defect at one width — and the rest of
 the list is untouched: no PPL/KLD run against the BF16 reference, no memcheck, no
 SM-count fast-path sweep. Nothing on this page's Ada side has been run here at all.
 
