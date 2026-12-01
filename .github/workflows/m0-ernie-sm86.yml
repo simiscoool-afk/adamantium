@@ -19,6 +19,11 @@
 
 name: m0-ernie-sm86
 
+# `workflow_dispatch` alone is not enough: GitHub resolves that trigger by filename against the DEFAULT branch, so a
+# workflow that exists only on a probe branch answers `HTTP 404: workflow not found on the default branch` — measured
+# 2026-12-02 when starting the first run. The fix is a `push` trigger pinned to this probe branch: GitHub evaluates
+# the workflow file from the pushed commit, so the probe runs without the file landing on main and without merging.
+
 on:
   workflow_dispatch:
     inputs:
@@ -28,6 +33,8 @@ on:
       arch:
         description: CMAKE_CUDA_ARCHITECTURES to attempt (86 = this fork's Ampere box)
         default: "86"
+  push:
+    branches: [probe/m0-ernie-sm86]
 
 permissions:
   contents: read
