@@ -51,11 +51,10 @@ double f32(uint16_t b) {
 }
 int g_fail = 0;
 
-// A CUDA call that fails here stops the run and names itself. Ignoring the return is what made a full card look like
-// a broken kernel: the first symptom was `cublasGemmEx: cuBLAS status 7`, several calls downstream of the allocation
-// that actually failed (docs/precision/ada.md records the detour). The message carries the call, the bytes asked for
-// and the card's free/total as read at that moment; if cudaMemGetInfo cannot answer either, it says so rather than
-// print the zeros it was initialised with.
+// A CUDA call that fails here stops the run with one line: the call, the bytes it asked for, and the card's
+// free/total as read at that moment. An unchecked return lets an out-of-memory failure surface several calls later
+// as a cuBLAS error, which points at the kernel instead of the allocation. When cudaMemGetInfo cannot answer, the
+// line says the memory is unknown rather than print the value the variable was initialised with.
 void check_cuda(cudaError_t e, const char* stmt, size_t bytes, const char* file, int line) {
     if (e == cudaSuccess) return;
     size_t free_b = 0, total_b = 0;
