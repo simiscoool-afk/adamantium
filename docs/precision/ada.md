@@ -75,9 +75,14 @@ reading of the failure is now ruled out as well, because with 11.9 GiB free the 
 the same way on both the current tree and an older one. Identical failure on both trees
 means it is not a regression; it has been there since the kernel was written.
 
-The test's unchecked `cudaMalloc` is still worth fixing on its own: on a full card it turns
-a memory problem into a cuBLAS error, which reads as a broken kernel to whoever runs the
-suite next — that is precisely the detour this page just spent a week on.
+That trap is closed. Every `cudaMalloc`, `cudaMemcpy`, `cudaMemset`, stream and event call
+in the test now checks its return and exits 2 naming itself, the bytes it asked for and the
+card's free/total as read at that moment — so a full card reports which allocation failed
+instead of letting cuBLAS answer `status 7` several calls later and send the next reader
+after a kernel that was never broken. The wording lives in its own header with its own
+GPU-free test (`alloc_check_test`), including the case where `cudaMemGetInfo` fails too: the
+line then says the card's memory is unknown rather than printing the zeros the variables
+happened to be initialised with.
 
 **`iq_avx512_test` passing on this box used to be a non-result.** It printed `SKIPPED` and
 returned 0 whenever `cpu_avx512_ok()` declined, and that gate required VBMI — which this CPU
