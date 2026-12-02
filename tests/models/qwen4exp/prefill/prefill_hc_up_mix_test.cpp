@@ -95,7 +95,8 @@ struct Out {
     }
 };
 // rows [t0, t0 + n) of a and b bitwise equal, b's rows starting at b_t0
-size_t diff_rows(const Out& a, int64_t a_t0, const Out& b, int64_t b_t0, int64_t n) {
+size_t diff_rows(const Out& a, int64_t a_t0, const Out& b, int64_t b_t0, int64_t n, double* max_abs = nullptr,
+                 double* max_rel = nullptr) {
     const size_t e = (size_t) n * N;
     std::vector<uint32_t> x(e), y(e);
     std::vector<uint16_t> u(e), v(e);
@@ -103,6 +104,22 @@ size_t diff_rows(const Out& a, int64_t a_t0, const Out& b, int64_t b_t0, int64_t
     CUDA_DO(cudaMemcpy(x.data(), a.mixed + a_t0 * N, e * 4, cudaMemcpyDeviceToHost), e * 4);
     CUDA_DO(cudaMemcpy(y.data(), b.mixed + b_t0 * N, e * 4, cudaMemcpyDeviceToHost), e * 4);
     for (size_t i = 0; i < e; ++i) bad += x[i] != y[i];
+    // How far apart, not only how many: a reordered reduction and a wrong tile both change counts, and only the
+    // size of the gap separates them. Relative gap is skipped where the reference is ~0, where a bit of the
+    // mantissa would otherwise read as an infinite error.
+    if (max_abs || max_rel) {
+        const float* fx = reinterpret_cast<const float*>(x.data());
+        const float* fy = reinterpret_cast<const float*>(y.data());
+        double ba = 0, br = 0;
+        for (size_t i = 0; i < e; ++i) {
+            const double d = std::fabs((double) fx[i] - (double) fy[i]);
+            if (d > ba) ba = d;
+            const double s = std::fabs((double) fx[i]);
+            if (s > 1e-3 && d / s > br) br = d / s;
+        }
+        if (max_abs) *max_abs = ba;
+        if (max_rel) *max_rel = br;
+    }
     const uint16_t* pa[3] = {a.m16, a.m16lo, a.mh};
     const uint16_t* pb[3] = {b.m16, b.m16lo, b.mh};
     for (int k = 0; k < 3; ++k) {
@@ -214,9 +231,10 @@ int main(int argc, char** argv) {
             two_steps(W, 0, T, a);
             fused(W, 0, T, b, 0);
             CUDA_DO(cudaStreamSynchronize(st), 0);
-            const size_t bad = diff_rows(a, 0, b, 0, T);
-            std::printf("%s T=%-6lld outputs differing from the two steps: %zu of %lld\n", wsel ? "8-bit copy" : "bf16      ",
-                        (long long) T, bad, (long long) T * N * 4);
+            double gap = 0, rel = 0;
+            const size_t bad = diff_rows(a, 0, b, 0, T, &gap, &rel);
+            std::printf("%s T=%-6lld outputs differing from the two steps: %zu of %lld; largest gap %.3e (rel %.3e)\n",
+                        wsel ? "8-bit copy" : "bf16      ", (long long) T, bad, (long long) T * N * 4, gap, rel);
             expect(bad == 0, "bitwise vs the two steps at T=" + std::to_string(T));
         }
     }

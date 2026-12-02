@@ -63,18 +63,31 @@ So the failing region is **(128, 192)** as probed — 129 through 135 and 160 �
 from 192 up is bitwise equal. That retires three readings at once: it is not a chunk tail
 (513 and 1025 pass), it is not "crossing 128" (192 and 257 cross two tiles and pass), and it
 is not one width. The differing share is near-constant at about 14.0 % of bf16 outputs
-(12.9 % for the 8-bit copy) at every failing width, which points at a fixed region of the
-output rather than error that grows with T. Both paths still agree with the CPU double
-(max abs 2.864e-07), with width and position independence, and on the `T=4099` hash, so
-`gr_up_mix` is not inaccurate in general.
+(12.9 % for the 8-bit copy) at every failing width.
 
-Where to look is still unproven. `fused_gr.cu` stages 128 rows per launch (4 streams x 32
-columns, tokens sliced when the shared-memory slice does not fit), and 129-160 is exactly
-where a second, partially-filled tile begins — but 192 is also a partial second tile and
-passes, so "partial second tile" is not the story either. The nightly sweep now bisects both
-edges (136, 144, 152, 159, 161 and 168, 176, 184, 191, 193): if 161-191 pass, the special
-case is a small remainder of a 128-row tile; if they fail up to 191, any partial second tile
-does it. No cause is claimed before that sweep reports.
+**What has never been measured is how big the difference is.** The `max abs 2.864e-07` figure on
+this page comes from section 2, which compares against the CPU double at `T = 27798` — a width
+where the two paths are already bitwise equal — so it says nothing about the band. The widths
+probe now prints the largest absolute and relative gap per width, which is the number that
+separates the two remaining explanations:
+
+- **The reference moves, not the kernel.** `two_steps` multiplies through
+  `cublasGemmEx(..., CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT)` (`prefill/gemm.cu`), and `DEFAULT`
+  lets cuBLAS choose the algorithm from the shape, so its accumulation order can change with
+  `M = T`. The fused kernel fixes one `m16n8k16` chain over `k` from zero, so a different cuBLAS
+  kernel means a different sum, not a wrong one. This explains the otherwise odd asymmetry: a
+  tile-remainder defect would have to fail at 257, 385 and 1025 too, and each of those ends in a
+  one-row partial tile and passes. Predicted gap: ~1e-7 absolute on values of order 1, with both
+  paths still inside the CPU double's error.
+- **A real defect in `gr_up_mix`.** It lives in `prefill/kernels.cu` (`UM_BM = 128` tokens and
+  `UM_BD = 32` columns per block, grid `(N/UM_BD, ceil(T/UM_BM))`, out-of-range token rows
+  zero-filled by `cp.async` with a source size of 0). Predicted gap: O(1), and it would also break
+  the CPU-double agreement.
+
+The nightly sweep bisects both edges (136, 144, 152, 159, 161 and 168, 176, 184, 191, 193) and
+now reports the gap alongside the count. If 161-191 fail up to 191, the boundary is a shape
+threshold rather than a tile remainder, and the bitwise oracle itself is what needs changing. No
+cause is claimed before that run reports.
 
 Two things this closes. An earlier run beside the server saw
 `prefill gemm: cublasGemmEx: cuBLAS status 7` here; that symptom did not reappear on an
