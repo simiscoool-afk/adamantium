@@ -1,4 +1,5 @@
 // The whole start of a Flash-Next engine, in order: its stack frames hold the resources while the server runs.
+#include "basalt/core/diag.hpp"
 #include "basalt/core/shipped_profiles.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/platform/file.hpp"
@@ -308,9 +309,17 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         basalt::log::warn("basalt generate", "this CPU has no AVX-512: the expert kernels run on %s "
                              "(multi-token for the i-quant gate/up rows)",
                      !basalt::kernels::cpu::cpu_avx2_ok() ? "ggml-cpu vec_dot (no AVX2)" : "AVX-2");
-    else if (!basalt::kernels::cpu::cpu_avx512_ok())
-        basalt::log::info("basalt generate", "no AVX512-VBMI: the Q2_0 rows and the q8_1 quantizer run on AVX-2, "
-                             "the i-quant and NVFP4 rows on AVX-512 (--exp avx512_core_rows=1 for those rows here)");
+    else if (!basalt::kernels::cpu::cpu_avx512_ok()) {
+        // Which rows the core-only gate takes is decided by --exp, so report the rows this run actually took.
+        if (basalt::core::exp_flag("avx512_core_rows", 0.0) != 0.0)
+            basalt::log::info("basalt generate", "no AVX512-VBMI: the Q2_0 rows and the q8_1 quantizer run on "
+                                                 "AVX-2, the i-quant and NVFP4 rows on AVX-512 "
+                                                 "(--exp avx512_core_rows=0 runs those rows on AVX-2)");
+        else
+            basalt::log::info("basalt generate", "no AVX512-VBMI: the Q2_0 rows and the q8_1 quantizer run on "
+                                                 "AVX-2, as do the i-quant and NVFP4 rows "
+                                                 "(--exp avx512_core_rows=1 runs those rows on AVX-512)");
+    }
 
     context.o = &o;
     context.ppl_base = &ppl_base;
