@@ -233,9 +233,15 @@ int main(int argc, char** argv) {
             CUDA_DO(cudaStreamSynchronize(st), 0);
             double gap = 0, rel = 0;
             const size_t bad = diff_rows(a, 0, b, 0, T, &gap, &rel);
-            std::printf("%s T=%-6lld outputs differing from the two steps: %zu of %lld; largest gap %.3e (rel %.3e)\n",
+            // The count spans all four planes (the fp32 product plus its three bf16 splits); the gap is the fp32
+            // plane, where a wrong value shows its size. Say which is which, or the two numbers read as one measure.
+            std::printf("%s T=%-6lld outputs differing from the two steps: %zu of %lld; largest fp32 gap %.3e "
+                        "(rel %.3e)\n",
                         wsel ? "8-bit copy" : "bf16      ", (long long) T, bad, (long long) T * N * 4, gap, rel);
             expect(bad == 0, "bitwise vs the two steps at T=" + std::to_string(T));
+            // A nonzero gap where every plane is identical is a broken measurement, not a broken kernel. This makes
+            // any run of the probe check the gap it prints, on the widths that already pass.
+            if (bad == 0) expect(gap == 0.0, "identical outputs must report a zero gap at T=" + std::to_string(T));
         }
     }
     expect(cudaGetLastError() == cudaSuccess, "no CUDA error");
