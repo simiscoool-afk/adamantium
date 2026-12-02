@@ -47,26 +47,34 @@ GiB free on each): **101 of the 103 `gpu` tests pass, 1 skips, 1 fails**, and **
 The same suite run *beside* the serving engine fails 11-12 tests instead, nine of them
 `out of memory` at `cudaMalloc`. That difference is the card being full, not the code.
 
-**The one real failure is `prefill_hc_up_mix_test`, and it is a kernel defect at a single
-width.** With an empty card it does not report `cuBLAS status 7` at all. It fails two checks,
-both at `T = 129`:
+**The one real failure is `prefill_hc_up_mix_test`, and it is a kernel defect over a band of
+widths, not a single one.** With an empty card it does not report `cuBLAS status 7` at all.
+The `--widths` sweep (PR #53) run on 2026-12-02 at 250 W / 150 W gives, in outputs differing
+from the two steps:
 
-```
-bf16       T=129   outputs differing from the two steps: 184621 of 1320960
-8-bit copy T=129   outputs differing from the two steps: 170002 of 1320960
-```
+| T | bf16 | 8-bit copy |
+|---|---|---|
+| 129 | 184,621 of 1,320,960 | 170,002 |
+| 130-135 | 186,032 → 193,292 | 171,325 → 177,915 |
+| 160 | 229,251 of 1,638,400 | 210,808 |
+| 33, 64, 100, 127, 128, **192**, 256, 257, 258, 384, 385, 512, 513, 1024, 1025, 4099, 16384, 27798 | **0** | **0** |
 
-Every other width it tries is bitwise equal — 33, 64, 100, 127, 128, 1000, 4099, 16384,
-27798 — as are the CPU-double comparison (max abs 2.864e-07 on both paths), the width and
-position-independence check, and the `T=4099` hash, where the fused path and the two steps
-agree exactly. So the fused `gr_up_mix` is not inaccurate in general: at 129 rows it stops
-producing the two steps' result, for about one output value in seven.
+So the failing region is **(128, 192)** as probed — 129 through 135 and 160 — and everything
+from 192 up is bitwise equal. That retires three readings at once: it is not a chunk tail
+(513 and 1025 pass), it is not "crossing 128" (192 and 257 cross two tiles and pass), and it
+is not one width. The differing share is near-constant at about 14.0 % of bf16 outputs
+(12.9 % for the 8-bit copy) at every failing width, which points at a fixed region of the
+output rather than error that grows with T. Both paths still agree with the CPU double
+(max abs 2.864e-07), with width and position independence, and on the `T=4099` hash, so
+`gr_up_mix` is not inaccurate in general.
 
-129 is the first width that needs a second tile, and it is the only two-tile width the test
-lists whose first tile is exactly full, which is where to look (`fused_gr.cu`: 128 rows per
-launch, 4 streams x 32 columns, with the tokens sliced when the shared-memory slice does not
-fit). Unconfirmed: 4099 and 1000 both clear 128 and pass, so a plain "more than one tile"
-theory is wrong, and the widths around 129 have not been probed one by one.
+Where to look is still unproven. `fused_gr.cu` stages 128 rows per launch (4 streams x 32
+columns, tokens sliced when the shared-memory slice does not fit), and 129-160 is exactly
+where a second, partially-filled tile begins — but 192 is also a partial second tile and
+passes, so "partial second tile" is not the story either. The nightly sweep now bisects both
+edges (136, 144, 152, 159, 161 and 168, 176, 184, 191, 193): if 161-191 pass, the special
+case is a small remainder of a 128-row tile; if they fail up to 191, any partial second tile
+does it. No cause is claimed before that sweep reports.
 
 Two things this closes. An earlier run beside the server saw
 `prefill gemm: cublasGemmEx: cuBLAS status 7` here; that symptom did not reappear on an
@@ -75,9 +83,14 @@ reading of the failure is now ruled out as well, because with 11.9 GiB free the 
 the same way on both the current tree and an older one. Identical failure on both trees
 means it is not a regression; it has been there since the kernel was written.
 
-The test's unchecked `cudaMalloc` is still worth fixing on its own: on a full card it turns
-a memory problem into a cuBLAS error, which reads as a broken kernel to whoever runs the
-suite next — that is precisely the detour this page just spent a week on.
+That trap is closed. Every `cudaMalloc`, `cudaMemcpy`, `cudaMemset`, stream and event call
+in the test now checks its return and exits 2 naming itself, the bytes it asked for and the
+card's free/total as read at that moment — so a full card reports which allocation failed
+instead of letting cuBLAS answer `status 7` several calls later and send the next reader
+after a kernel that was never broken. The wording lives in its own header with its own
+GPU-free test (`alloc_check_test`), including the case where `cudaMemGetInfo` fails too: the
+line then says the card's memory is unknown rather than printing the zeros the variables
+happened to be initialised with.
 
 **`iq_avx512_test` passing on this box used to be a non-result.** It printed `SKIPPED` and
 returned 0 whenever `cpu_avx512_ok()` declined, and that gate required VBMI — which this CPU

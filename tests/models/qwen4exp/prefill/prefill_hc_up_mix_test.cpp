@@ -17,6 +17,8 @@
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 
+#include "alloc_check.hpp"   // what a failed CUDA call has to say; see its header for why
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -48,6 +50,24 @@ double f32(uint16_t b) {
     return f;
 }
 int g_fail = 0;
+
+// A CUDA call that fails here stops the run and names itself. Ignoring the return is what made a full card look like
+// a broken kernel: the first symptom was `cublasGemmEx: cuBLAS status 7`, several calls downstream of the allocation
+// that actually failed (docs/precision/ada.md records the detour). The message carries the call, the bytes asked for
+// and the card's free/total as read at that moment; if cudaMemGetInfo cannot answer either, it says so rather than
+// print the zeros it was initialised with.
+void check_cuda(cudaError_t e, const char* stmt, size_t bytes, const char* file, int line) {
+    if (e == cudaSuccess) return;
+    size_t free_b = 0, total_b = 0;
+    const bool read = cudaMemGetInfo(&free_b, &total_b) == cudaSuccess;
+    std::fprintf(stderr, "FATAL %s:%d %s\n", file, line,
+                 testutil::cuda_failure_text(stmt, bytes, cudaGetErrorString(e), read ? free_b : 0,
+                                             read ? total_b : 0).c_str());
+    std::fflush(stderr);
+    std::exit(2);   // 2, so a memory failure is distinguishable from a check failure in the ctest result
+}
+
+#define CUDA_DO(call, bytes) check_cuda((call), #call, static_cast<size_t>(bytes), __FILE__, __LINE__)
 void expect(bool ok, const std::string& what) {
     if (!ok) { std::printf("FAIL: %s\n", what.c_str()); ++g_fail; }
 }
@@ -62,16 +82,16 @@ struct Out {
     float* mixed = nullptr;
     uint16_t *m16 = nullptr, *m16lo = nullptr, *mh = nullptr;
     void alloc(int64_t T) {
-        cudaMalloc((void**) &mixed, (size_t) T * N * 4);
-        cudaMalloc((void**) &m16, (size_t) T * N * 2);
-        cudaMalloc((void**) &m16lo, (size_t) T * N * 2);
-        cudaMalloc((void**) &mh, (size_t) T * N * 2);
+        CUDA_DO(cudaMalloc((void**) &mixed, (size_t) T * N * 4), (size_t) T * N * 4);
+        CUDA_DO(cudaMalloc((void**) &m16, (size_t) T * N * 2), (size_t) T * N * 2);
+        CUDA_DO(cudaMalloc((void**) &m16lo, (size_t) T * N * 2), (size_t) T * N * 2);
+        CUDA_DO(cudaMalloc((void**) &mh, (size_t) T * N * 2), (size_t) T * N * 2);
     }
     void clear(int64_t T) {
-        cudaMemset(mixed, 0xff, (size_t) T * N * 4);
-        cudaMemset(m16, 0xff, (size_t) T * N * 2);
-        cudaMemset(m16lo, 0xff, (size_t) T * N * 2);
-        cudaMemset(mh, 0xff, (size_t) T * N * 2);
+        CUDA_DO(cudaMemset(mixed, 0xff, (size_t) T * N * 4), (size_t) T * N * 4);
+        CUDA_DO(cudaMemset(m16, 0xff, (size_t) T * N * 2), (size_t) T * N * 2);
+        CUDA_DO(cudaMemset(m16lo, 0xff, (size_t) T * N * 2), (size_t) T * N * 2);
+        CUDA_DO(cudaMemset(mh, 0xff, (size_t) T * N * 2), (size_t) T * N * 2);
     }
 };
 // rows [t0, t0 + n) of a and b bitwise equal, b's rows starting at b_t0
@@ -80,14 +100,14 @@ size_t diff_rows(const Out& a, int64_t a_t0, const Out& b, int64_t b_t0, int64_t
     std::vector<uint32_t> x(e), y(e);
     std::vector<uint16_t> u(e), v(e);
     size_t bad = 0;
-    cudaMemcpy(x.data(), a.mixed + a_t0 * N, e * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(y.data(), b.mixed + b_t0 * N, e * 4, cudaMemcpyDeviceToHost);
+    CUDA_DO(cudaMemcpy(x.data(), a.mixed + a_t0 * N, e * 4, cudaMemcpyDeviceToHost), e * 4);
+    CUDA_DO(cudaMemcpy(y.data(), b.mixed + b_t0 * N, e * 4, cudaMemcpyDeviceToHost), e * 4);
     for (size_t i = 0; i < e; ++i) bad += x[i] != y[i];
     const uint16_t* pa[3] = {a.m16, a.m16lo, a.mh};
     const uint16_t* pb[3] = {b.m16, b.m16lo, b.mh};
     for (int k = 0; k < 3; ++k) {
-        cudaMemcpy(u.data(), pa[k] + a_t0 * N, e * 2, cudaMemcpyDeviceToHost);
-        cudaMemcpy(v.data(), pb[k] + b_t0 * N, e * 2, cudaMemcpyDeviceToHost);
+        CUDA_DO(cudaMemcpy(u.data(), pa[k] + a_t0 * N, e * 2, cudaMemcpyDeviceToHost), e * 2);
+        CUDA_DO(cudaMemcpy(v.data(), pb[k] + b_t0 * N, e * 2, cudaMemcpyDeviceToHost), e * 2);
         for (size_t i = 0; i < e; ++i) bad += u[i] != v[i];
     }
     return bad;
@@ -95,10 +115,10 @@ size_t diff_rows(const Out& a, int64_t a_t0, const Out& b, int64_t b_t0, int64_t
 uint64_t hash_out(const Out& o, int64_t T) {
     std::vector<uint8_t> h((size_t) T * N * 4);
     uint64_t x = 1469598103934665603ull;
-    cudaMemcpy(h.data(), o.mixed, (size_t) T * N * 4, cudaMemcpyDeviceToHost);
+    CUDA_DO(cudaMemcpy(h.data(), o.mixed, (size_t) T * N * 4, cudaMemcpyDeviceToHost), (size_t) T * N * 4);
     x = fnv(h.data(), (size_t) T * N * 4, x);
     for (const uint16_t* p : {o.m16, o.mh}) {
-        cudaMemcpy(h.data(), p, (size_t) T * N * 2, cudaMemcpyDeviceToHost);
+        CUDA_DO(cudaMemcpy(h.data(), p, (size_t) T * N * 2, cudaMemcpyDeviceToHost), (size_t) T * N * 2);
         x = fnv(h.data(), (size_t) T * N * 2, x);
     }
     return x;
@@ -150,16 +170,21 @@ int main(int argc, char** argv) {
 
     uint16_t *dlo, *dwu;
     float *dR, *drs, *dwn, *gated;
-    cudaMalloc((void**) &dlo, lo.size() * 2); cudaMalloc((void**) &dwu, wu.size() * 2);
-    cudaMalloc((void**) &dR, R.size() * 4); cudaMalloc((void**) &drs, rs.size() * 4); cudaMalloc((void**) &dwn, D * 4);
-    cudaMalloc((void**) &gated, (size_t) TM * D * 4);
-    cudaMemcpy(dlo, lo.data(), lo.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dR, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(drs, rs.data(), rs.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwn, wn.data(), D * 4, cudaMemcpyHostToDevice);
+    CUDA_DO(cudaMalloc((void**) &dlo, lo.size() * 2), lo.size() * 2);
+    CUDA_DO(cudaMalloc((void**) &dwu, wu.size() * 2), wu.size() * 2);
+
+    CUDA_DO(cudaMalloc((void**) &dR, R.size() * 4), R.size() * 4);
+    CUDA_DO(cudaMalloc((void**) &drs, rs.size() * 4), rs.size() * 4);
+    CUDA_DO(cudaMalloc((void**) &dwn, D * 4), D * 4);
+
+    CUDA_DO(cudaMalloc((void**) &gated, (size_t) TM * D * 4), (size_t) TM * D * 4);
+    CUDA_DO(cudaMemcpy(dlo, lo.data(), lo.size() * 2, cudaMemcpyHostToDevice), lo.size() * 2);
+    CUDA_DO(cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice), wu.size() * 2);
+    CUDA_DO(cudaMemcpy(dR, R.data(), R.size() * 4, cudaMemcpyHostToDevice), R.size() * 4);
+    CUDA_DO(cudaMemcpy(drs, rs.data(), rs.size() * 4, cudaMemcpyHostToDevice), rs.size() * 4);
+    CUDA_DO(cudaMemcpy(dwn, wn.data(), D * 4, cudaMemcpyHostToDevice), D * 4);
     cudaStream_t st;
-    cudaStreamCreate(&st);
+    CUDA_DO(cudaStreamCreate(&st), 0);
     P::Gemm gm;
     std::string err;
     if (!gm.init(st, 32ll << 20, err)) { std::printf("FAIL: %s\n", err.c_str()); return 1; }
@@ -188,7 +213,7 @@ int main(int argc, char** argv) {
             a.clear(T); b.clear(T);
             two_steps(W, 0, T, a);
             fused(W, 0, T, b, 0);
-            cudaStreamSynchronize(st);
+            CUDA_DO(cudaStreamSynchronize(st), 0);
             const size_t bad = diff_rows(a, 0, b, 0, T);
             std::printf("%s T=%-6lld outputs differing from the two steps: %zu of %lld\n", wsel ? "8-bit copy" : "bf16      ",
                         (long long) T, bad, (long long) T * N * 4);
@@ -201,11 +226,11 @@ int main(int argc, char** argv) {
     {
         const int64_t T = TM;
         std::vector<float> mk((size_t) T * N), m2((size_t) T * N);
-        cudaMemcpy(mk.data(), b.mixed, mk.size() * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(m2.data(), a.mixed, m2.size() * 4, cudaMemcpyDeviceToHost);
+        CUDA_DO(cudaMemcpy(mk.data(), b.mixed, mk.size() * 4, cudaMemcpyDeviceToHost), mk.size() * 4);
+        CUDA_DO(cudaMemcpy(m2.data(), a.mixed, m2.size() * 4, cudaMemcpyDeviceToHost), m2.size() * 4);
         std::vector<uint16_t> wd(wu.size());
         const uint16_t* wdev = gm.bf16_rows((const uint16_t*) wq, D, LR);
-        cudaMemcpy(wd.data(), wdev, wd.size() * 2, cudaMemcpyDeviceToHost);
+        CUDA_DO(cudaMemcpy(wd.data(), wdev, wd.size() * 2, cudaMemcpyDeviceToHost), wd.size() * 2);
         double ea = 0, eb = 0, ref = 0;
         for (int s = 0; s < 64; ++s) {
             const int64_t t = s == 0 ? 0 : s == 63 ? T - 1 : (int64_t) (rng() % T);
@@ -239,12 +264,12 @@ int main(int argc, char** argv) {
         c.clear(T);
         struct Part { int64_t t0, n; } parts[] = {{0, 33}, {33, 300}, {333, 129}, {462, 538}};
         for (const Part& p : parts) fused(dwu, p.t0, p.n, c, p.t0);
-        cudaStreamSynchronize(st);
+        CUDA_DO(cudaStreamSynchronize(st), 0);
         size_t bad = diff_rows(b, 0, c, 0, T);
         // a token at a different place in its chunk: tokens 77.. as the first rows of a chunk
         c.clear(T);
         fused(dwu, 77, 200, c, 0);
-        cudaStreamSynchronize(st);
+        CUDA_DO(cudaStreamSynchronize(st), 0);
         bad += diff_rows(b, 77, c, 0, 200);
         std::printf("width / position independence: %zu outputs differ\n", bad);
         expect(bad == 0, "outputs independent of the chunk width and the token's place");
@@ -256,7 +281,7 @@ int main(int argc, char** argv) {
         a.clear(T); b.clear(T);
         two_steps((const uint16_t*) wq, 0, T, a);
         fused((const uint16_t*) wq, 0, T, b, 0);
-        cudaStreamSynchronize(st);
+        CUDA_DO(cudaStreamSynchronize(st), 0);
         const uint64_t ha = hash_out(a, T), hb = hash_out(b, T);
         std::printf("hash T=%lld: two steps %016llx, gr_up_mix %016llx\n", (long long) T, (unsigned long long) ha,
                     (unsigned long long) hb);
@@ -267,16 +292,18 @@ int main(int argc, char** argv) {
     if (bench) {
         const int64_t T = TM;
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0); cudaEventCreate(&e1);
+        CUDA_DO(cudaEventCreate(&e0), 0);
+        CUDA_DO(cudaEventCreate(&e1), 0);
+
         auto time_us = [&](auto&& f) {
             for (int i = 0; i < 3; ++i) f();
-            cudaEventRecord(e0, st);
+            CUDA_DO(cudaEventRecord(e0, st), 0);
             const int reps = 20;
             for (int i = 0; i < reps; ++i) f();
-            cudaEventRecord(e1, st);
-            cudaEventSynchronize(e1);
+            CUDA_DO(cudaEventRecord(e1, st), 0);
+            CUDA_DO(cudaEventSynchronize(e1), 0);
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            CUDA_DO(cudaEventElapsedTime(&ms, e0, e1), 0);
             return 1000.0 * ms / reps;
         };
         const double t2 = time_us([&] { two_steps((const uint16_t*) wq, 0, T, a); });
