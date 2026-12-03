@@ -552,3 +552,77 @@ ctx.run().then(o => process.stdout.write(JSON.stringify(o)));
             "lastLog": 0, "logInstance": "s2", "tickerText": "", "tickerLvl": "",
             "placeholder": ["No log lines yet."],
         })
+
+
+NODE_FIGURES = {
+    "is_processing": True, "state": "generation", "api": "openai", "path": "/v1/chat/completions",
+    "generated": 40, "prompt_tokens": 1200, "reused": 900, "tok_s": 21.4, "ctx_used": 1300,
+    "drafts_offered": 60, "drafts_accepted": 39, "draft_len": 2.4,
+    # the three fields /slots carries once the engine answers STATS (serve/engine/console.py builds these shapes)
+    "accept_pos": [0.8, 0.45, 0.2], "accept_hist": [1.5, 2.0],
+    "hit": {"vram": 0.412, "peer": 0.305, "cpu": 0.283, "lookups_s": 41.0, "peer_s": 12.0, "ram_s": 9.0},
+}
+
+
+@unittest.skipUnless(NODE, "needs node")
+class ConsoleFiguresDrawn(unittest.TestCase):
+    """The flip's other half: what the page makes of the console's figures once the server sends them. The panels
+    have been drawn since #34 and the reader landed in #62, but nothing has ever fed them, so a NaN in a bar or a
+    percentage that silently reads 0 would have arrived with the flip rather than here."""
+
+    def setUp(self):
+        tok = ByteTokenizer()
+        self.svc = Service(MockEngine(tok, "Hi."), tok, ChatTemplate.from_file(TEMPLATE))
+        self.gpu = {k: None for k in GPU_KEYS} | {"index": 0, "mem_used": 1, "mem_total": 2, "pcie_gen": 5,
+                                                  "pcie_width": 16}
+
+    def draw(self, **over):
+        slot = {**self.svc.slot_table()[0][0], **NODE_FIGURES, **over}
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(HARNESS)
+        self.addCleanup(os.unlink, f.name)
+        r = subprocess.run([NODE, f.name, str(ROOT / "serve" / "web" / "app.js")],
+                           input=json.dumps({"slot": slot, "gpu": self.gpu, "reqs": []}),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_the_draft_positions_draw_as_bars(self):
+        out = self.draw()["slot"]
+        self.assertIn('class="pos"', out)
+        self.assertIn("Acceptance by draft position, 1 to 3", out)
+        self.assertIn("height:80%", out)                       # accept_pos[0] is 0.8
+        self.assertIn("Position 1: 80%", out)
+        self.assertIn("Position 3: 20%", out)                  # and 0.2 is the third
+        self.assertIn(">65%</b>", out)                         # 39 of 60 drafts accepted
+        self.assertIn("2.56", out)                             # tokens per step: 1 + 2.4 x 0.65
+        self.assertIn("Expert lookups", out)
+        self.assertIn("41.2%", out)                            # hit.vram
+        self.assertIn("Peer card", out)
+        self.assertIn("30.5%", out)                            # hit.peer
+
+    def test_the_accepted_per_window_ticks_draw_on_the_card(self):
+        card = self.draw()["card"]
+        self.assertIn("--basalt-500", card)                    # the faint tick per second that had a window
+        self.assertIn("1.75 tok / window", card)               # the mean of 1.5 and 2.0
+
+    def test_experts_all_in_ram_reads_zero_not_missing(self):
+        hit = {"vram": 0.0, "peer": 0.0, "cpu": 1.0, "lookups_s": 0, "peer_s": 0, "ram_s": None}
+        out = self.draw(hit=hit)["slot"]
+        self.assertIn("Expert lookups", out)                   # an honest 0% in VRAM, not a hidden panel
+        self.assertIn("0.0%", out)
+        self.assertIn("<dt>From RAM</dt><dd>-</dd>", out)       # a rate the server does not send is a bare dash,
+        self.assertNotIn('<dd>- <span class="u">/ s</span>', out)   # never a dash wearing the unit it cannot count
+
+    def test_a_slot_with_no_history_draws_no_window_figure(self):
+        card = self.draw(accept_hist=None)["card"]
+        self.assertNotIn("tok / window", card)                 # nothing to average: no figure, not 0.00
+        self.assertNotIn("--basalt-500", card)                 # no ticks; the only <line> left is the chart's baseline
+
+    def test_no_unprinted_number_reaches_the_page(self):
+        for over in ({}, {"hit": {"vram": 0.0, "peer": None, "cpu": 1.0, "lookups_s": None, "peer_s": None,
+                                  "ram_s": None}}, {"accept_pos": [0.0], "accept_hist": [0.0]}):
+            out = self.draw(**over)
+            for part in (out["slot"], out["card"]):
+                for bad in ("NaN", "undefined", "Infinity", "null"):
+                    self.assertNotIn(bad, part, f"{over}: {bad} reached the page")
