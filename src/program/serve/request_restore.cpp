@@ -29,6 +29,12 @@ Flow Request::restore() {
     slot_b = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot;
     in_slot = runtime_.slot0_solo() && slot_b > 0;
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
+    // The console counts one engine run: its figures start from zero here, and its lookups are measured from the
+    // counts the run began with, so XSLOT shows this request's numbers rather than the process's
+    if (runtime_.stats.on) {
+        runtime_.stats.start(slot_b);
+        runtime_.stats.lookups_begin({});
+    }
     select_view();
 
     solo_moved = false;   // the solo session gave its cells to this request (hold_slot): it holds nothing after
