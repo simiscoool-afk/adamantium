@@ -36,7 +36,7 @@ LINE = "XSLOT 0 2 6 40 100 20 5 4/6,2/6"
 
 FAKE = r'''
 import sys
-print("INFO engine=fake context=4096", flush=True)
+print("INFO engine=fake context=4096 stats=1", flush=True)
 print("READY 4096 stop", flush=True)
 for raw in sys.stdin:
     if raw.startswith("GEN"):
@@ -62,7 +62,7 @@ def note(line):
             f.write(line.split()[0] + "\n")
 
 
-print("INFO engine=fake context=4096", flush=True)
+print("INFO engine=fake context=4096 stats=1", flush=True)
 print("READY 4096 stop", flush=True)
 for raw in sys.stdin:
     note(raw)
@@ -199,7 +199,7 @@ class Routing(unittest.TestCase):
 DEAF = r'''
 import os, sys, time
 os.close(0)              # the pipe's read end goes BEFORE READY, so the server's next write cannot race it
-print("INFO engine=fake context=4096", flush=True)
+print("INFO engine=fake context=4096 stats=1", flush=True)
 print("READY 4096 stop", flush=True)
 time.sleep(5)
 '''
@@ -209,16 +209,16 @@ class Asking(unittest.TestCase):
     """The console is asked for when the engine becomes usable: the tally then covers a request from its first window,
     and the ask is one line per process rather than one per request."""
 
-    def engine(self, record):
+    def engine(self, record, script=ASKING):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        script = Path(d.name) / "fake_engine.py"
-        script.write_text(ASKING, encoding="utf-8")
+        path = Path(d.name) / "fake_engine.py"
+        path.write_text(script, encoding="utf-8")
         real = subprocess.Popen
 
         def spawn(cmd, **kw):               # the engine's own env, plus where the fake is to write what it read
             kw["env"] = dict(kw.get("env") or os.environ, FAKE_RECORD=str(record))
-            return real([sys.executable, str(script), *cmd[1:]], **kw)
+            return real([sys.executable, str(path), *cmd[1:]], **kw)
 
         with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(subprocess, "Popen", spawn):
             return ProcessEngine("basalt", [], log=str(Path(d.name) / "engine.log"))
@@ -253,6 +253,19 @@ class Asking(unittest.TestCase):
                 [t for t in engine.generate([1, 2, 3], 2, {}, threading.Event()) if t is not None]
             got = self.words(record, 4)
             self.assertEqual(got, ["STATS", "GEN", "GEN", "GEN"], "the console was asked for more than once per start")
+
+    def test_an_engine_with_no_console_is_never_asked(self):
+        """No `stats=` in INFO is the end of the conversation. The ask is not a harmless probe: `dispatch` takes a
+        line the engine does not know as a request, so sending one to an older build spends the first real prompt on
+        a tally nobody read - the page would simply stay empty either way."""
+        with tempfile.TemporaryDirectory() as d:
+            record = Path(d) / "commands.txt"
+            unadvertised = ASKING.replace(" context=4096 stats=1", " context=4096")
+            engine = self.engine(record, unadvertised)
+            self.addCleanup(engine.close)
+            out = [t for t in engine.generate([1, 2, 3], 2, {}, threading.Event()) if t is not None]
+            self.assertEqual(out, [65])                         # the request it did not spend is the one that worked
+            self.assertNotIn("STATS", self.words(record, 1), "asked an engine that advertised no console")
 
     def test_an_ask_that_finds_no_input_still_starts_the_engine(self):
         """The ask is best-effort: an engine that ends, or closes its input, between READY and here is a death the
