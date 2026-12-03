@@ -16,8 +16,17 @@ import time
 
 from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy
 from serve.live import LiveRequests
+from serve.parking import ModelCache
+from serve.service import available_ram_mib
 
 WAITING, GRANTED, FAILED, LEFT = "waiting", "granted", "failed", "left"
+PARK_BUSY_WAIT_S = 3.0      # a model's last request may still be closing its books when its turn ends
+GUARD_BEAT_S = 2.0          # how often the RAM floor is looked at while models are parked
+
+
+def gib(mib: int) -> str:
+    """MiB as the size a person reads: `gib(8192)` is "8.0 GiB"."""
+    return f"{mib / 1024:.1f} GiB"
 
 
 class Turn:
@@ -37,10 +46,15 @@ def load_failure(name: str, e: Exception) -> Exception:
 
 
 class Router:
-    def __init__(self, services: list):
+    def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0):
         self.services = list(services)
         self.front = self.services[0]                   # holds the settings every model shares: key, hosts, image sources
         self.current = self.front if len(self.services) == 1 else None
+        # models put to sleep instead of ended when the router switches away from them, against one RAM budget; None
+        # (the default) keeps the old behaviour of ending the engine and loading it back from weights
+        self.cache = ModelCache(cache_mib) if cache_mib else None
+        self.ram_floor_mib = ram_floor_mib
+        self.park_lock = threading.Lock()               # the parked books; the turn queue has its own condition
         self.cv = threading.Condition()
         self.queue: collections.deque[Turn] = collections.deque()
         self.running = 0                                # granted requests that have not left
@@ -163,10 +177,17 @@ class Router:
             return self.running
 
     def stop(self) -> None:
-        """Shutdown: the waiting requests get an error and no swap starts."""
+        """Shutdown: the waiting requests get an error and no swap starts. A parked model is ended WHERE IT SLEEPS:
+        waking it would need the VRAM another model is holding by now, and its state is worth nothing to anyone
+        leaving."""
         self.begin_drain()
         for svc in self.services:
             svc.stop()
+        if self.cache is not None:
+            with self.park_lock:
+                self.prune()
+                for svc in self.cache.keys():
+                    self._evict(svc, "the server is stopping")
         self.stop_telemetry()
 
     def vram(self, reserve_mib):
@@ -241,23 +262,134 @@ class Router:
                 self.cv.notify_all()
 
     def _swap(self, old, new, waiting: int) -> Exception | None:
-        """End `old`, start `new`; the failure, or None."""
+        """End `old` (park it, with a cache), start `new` (wake it, when it is parked); the failure, or None."""
         t = time.time()
-        new.load_kind, new.loading = "weights", True    # the status routes show the load from now on
+        waking, parked_mib = False, 0
+        if self.cache is not None:
+            with self.park_lock:
+                self.prune()
+                if new in self.cache:
+                    parked_mib = self.cache.take(new)
+                    waking = True
+        new.load_kind, new.loading = "wake" if waking else "weights", True    # the status routes show the load from now on
         if hasattr(new.engine, "load_status"):
             new.engine.load_status = {}
-        print(f"[server] {f'swap {old.model} ->' if old else 'loading'} {new.model} ({waiting} waiting)", flush=True)
+        print(f"[server] {f'swap {old.model} ->' if old else 'loading'} {new.model} ({waiting} waiting)"
+              f"{', waking it' if waking else ''}", flush=True)
         try:
             if old is not None:
-                old.swap_out()                          # at its QUIT the engine spills its conversations to disk
+                if self.cache is not None:
+                    self._park(old)
+                else:
+                    old.swap_out()                      # at its QUIT the engine spills its conversations to disk
                 with self.cv:
                     self.current = None
                     self.swap["phase"] = "loading"
             new.load()
         except Exception as e:  # noqa: BLE001 - any failure ends in the batch's error, and the server stays up for the others
             print(f"[server] error: {new.model} did not load: {e}", flush=True)
+            if waking and getattr(new.engine, "asleep", False) is True:     # a wake that was refused leaves it parked
+                with self.park_lock:
+                    self.cache.add(new, new.held_mib() or parked_mib)
             return e
         finally:
             new.loading = False
-        print(f"[server] swap: {new.model} ready in {time.time() - t:.1f} s", flush=True)
+        print(f"[server] swap: {new.model} {'woke' if waking else 'ready'} in {time.time() - t:.1f} s", flush=True)
         return None
+
+    def _park(self, svc) -> None:
+        """Leave `svc` asleep in RAM if its state fits the cache and the machine's RAM; else end it, saying why."""
+        why = []
+
+        def fits():
+            reason = svc.park_refusal(self.ram_floor_mib)
+            if reason is None:
+                need = svc.park_need_mib()
+                if need is None:
+                    reason = "its RAM use cannot be read"
+                elif need > self.cache.budget_mib:
+                    reason = f"it holds {gib(need)}, over the {gib(self.cache.budget_mib)} budget"
+            if reason:
+                why.append(reason)
+            return reason
+
+        deadline = time.time() + PARK_BUSY_WAIT_S
+        while True:
+            out = svc.park(fits)
+            if out != "busy" or time.time() >= deadline:
+                break
+            time.sleep(0.1)
+        with self.park_lock:
+            held = svc.held_mib() if out == "asleep" else None
+            if held is not None:
+                over = self.cache.eviction_for(held)
+                if over is None:
+                    why.append(f"it holds {gib(held)}, over the {gib(self.cache.budget_mib)} budget")
+                    held = None
+                else:
+                    for other in over:
+                        self._evict(other, f"the budget needs {gib(held)} for {svc.model}")
+            if held is None:
+                print(f"[server] not parked: {svc.model}: {why[0] if why else out}, ended", flush=True)
+                svc.swap_out()
+                return
+            self.cache.add(svc, held)
+            print(f"[server] parked {svc.model}: {gib(held)} in RAM, {gib(self.cache.total_mib())} of "
+                  f"{gib(self.cache.budget_mib)} parked", flush=True)
+            for other in self.cache.over_budget():      # it held more than the estimate said
+                self._evict(other, "over the budget")
+
+    def _evict(self, svc, why: str) -> None:
+        """End a parked model: the books first, then its engine. Caller holds `park_lock`."""
+        held = self.cache.take(svc)
+        try:
+            svc.evict()
+        except Exception as e:  # noqa: BLE001 - one engine that will not end must not stop the others from being ended
+            print(f"[server] warning: ending parked {svc.model} failed ({e})", flush=True)
+        print(f"[server] unparked {svc.model}: {why}, {gib(held)} freed, {gib(self.cache.total_mib())} of "
+              f"{gib(self.cache.budget_mib)} parked", flush=True)
+
+    def prune(self) -> None:
+        """Forget parked models whose engine ended by itself. Caller holds `park_lock`."""
+        for svc in self.cache.keys():
+            if not svc.engine.alive():
+                held = self.cache.take(svc)
+                print(f"[server] unparked {svc.model}: its engine ended, {gib(held)} freed", flush=True)
+
+    def unload(self, svc, idle_for: float | None = None) -> str:
+        """Unload `svc`. A parked model is ended WHERE IT SLEEPS: waking it first would ask for the VRAM another
+        model is holding now, and an unload that has to fail is worse than one that only loses its conversations."""
+        if self.cache is not None:
+            with self.park_lock:
+                self.prune()
+                if svc in self.cache:
+                    self._evict(svc, "unloaded" if idle_for is None else f"idle {idle_for:.0f} s")
+                    return "unloaded"
+        return svc.unload(idle_for=idle_for)
+
+    def guard_once(self) -> None:
+        """One look at the RAM: the least recently used parked model is ended when what is available is under the
+        floor. A parked model's RAM is not reserved, so something else can take it; this is the back stop."""
+        if self.cache is None:
+            return
+        with self.park_lock:
+            self.prune()
+            avail = available_ram_mib()
+            key = self.cache.short_of_ram(avail, self.ram_floor_mib)
+            if key is not None:
+                self._evict(key, f"RAM: {avail} MiB available, under the {self.ram_floor_mib} MiB floor")
+
+    def start_guard(self) -> None:
+        """Keep the machine's RAM above the floor while models are parked; does nothing without a cache."""
+        if self.cache is None:
+            return
+
+        def loop():
+            while not self.stopping:
+                time.sleep(GUARD_BEAT_S)
+                try:
+                    self.guard_once()
+                except Exception as e:  # noqa: BLE001 - the guard outlives any one bad look at the machine
+                    print(f"[server] warning: the parked-model guard: {e}", flush=True)
+
+        threading.Thread(target=loop, daemon=True, name="park-guard").start()

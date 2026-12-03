@@ -9,13 +9,22 @@ against a stub instead of a driver.
 from __future__ import annotations
 
 import ctypes
+import io
+import json
 import sys
 import unittest
 from unittest import mock
 
 from serve.engine import suspend
+from serve.engine.errors import EngineDied
+from serve.frontend import ChatTemplate
+from serve.handler import serve
 from serve.parking import ModelCache
+from serve.router import Router
+from serve.service import Service
+from serve.tests.test_router import TEMPLATE, Base, SwapEngine
 from serve.util import vram
+from serve.util.text import ByteTokenizer
 
 
 class Books(unittest.TestCase):
@@ -242,6 +251,174 @@ class WhoHolds(unittest.TestCase):
             self.assertEqual(vram.free_mib(0), 4096)
         with self.patch({}, ok=False):
             self.assertIsNone(vram.free_mib(0))
+
+
+class ParkEngine(SwapEngine):
+    """A swap engine that can sleep: sleeping, waking and eviction are recorded, and an evicted one is gone."""
+
+    def can_sleep(self):
+        return True
+
+    def sleep(self, ram_check=None, timeout=120.0):
+        why = ram_check() if ram_check is not None else None
+        if why is not None:
+            raise ValueError(why)                      # the caller's reason, unchanged, is what the router prints
+        self.asleep = True
+        self.events.append(("sleep", self.name))
+
+    def wake(self, timeout=120.0):
+        self.asleep = False
+        self.events.append(("wake", self.name))
+
+    def discard(self):
+        self.events.append(("evict", self.name))
+        self.up, self.unloaded, self.asleep = False, True, False
+
+    def held_mib(self):
+        return 0
+
+    def close(self):
+        self.events.append(("close", self.name))
+        self.up, self.asleep = False, False
+
+
+class Parking(Base):
+    """The router's switch: the model it leaves sleeps in RAM instead of ending, and its next turn wakes it."""
+
+    NAMES = ("A", "B", "C")
+    BUDGET = 10_000
+    HELD = {"A": 3000, "B": 3000, "C": 3000}
+    REFUSE = {}
+    FLOOR = 3072
+
+    def setUp(self):
+        tok = ByteTokenizer()
+        self.events = []
+        self.engines = {n: ParkEngine(tok, n, self.events) for n in self.NAMES}
+        self.svcs = {n: Service(e, tok, ChatTemplate.from_file(TEMPLATE), model_name=n) for n, e in self.engines.items()}
+        for n, svc in self.svcs.items():
+            self.engines[n].model_path = f"/packs/{n}.basalt"
+            # what a model holds is NVML's and /proc's business; the parking decisions are what is under test here
+            svc.park_need_mib = lambda n=n: self.HELD[n]
+            svc.held_mib = lambda n=n: self.HELD[n]
+            svc.park_refusal = lambda floor, n=n: self.REFUSE.get(n)
+        self.router = Router(list(self.svcs.values()), self.BUDGET, self.FLOOR)
+        self.out = io.StringIO()
+        self.printing = mock.patch("builtins.print", lambda *a, **k: self.out.write(" ".join(map(str, a)) + "\n"))
+        self.printing.start()
+        self.addCleanup(self.printing.stop)
+        self.httpd = serve(self.router, port=0)
+        self.port = self.httpd.server_address[1]
+
+    def parked(self):
+        return [s.model for s in self.router.cache.keys()]
+
+    def logged(self):
+        return [e for e in self.events if e[0] in ("start", "end", "sleep", "wake", "evict")]
+
+    def test_a_model_swapped_away_from_sleeps_and_wakes_for_its_next_turn(self):
+        for name in ("A", "B", "A"):
+            self.assertEqual(self.chat(name)[0], 200)
+        self.assertEqual(self.logged(), [("start", "A"), ("sleep", "A"), ("start", "B"), ("sleep", "B"),
+                                         ("wake", "A")])
+        self.assertEqual(self.parked(), ["B"])
+        self.assertIn("parked A: 2.9 GiB in RAM, 2.9 GiB of 9.8 GiB parked", self.out.getvalue())
+        self.assertIn("swap: A woke in", self.out.getvalue())
+
+    def test_the_least_recently_used_is_ended_when_the_budget_is_full(self):
+        self.router.cache.budget_mib = 5000
+        for name in ("A", "B", "C"):
+            self.assertEqual(self.chat(name)[0], 200)
+        self.assertIn(("evict", "A"), self.events)
+        self.assertEqual(self.parked(), ["B"])
+        self.assertIn("unparked A: the budget needs", self.out.getvalue())
+
+    def test_a_model_over_the_whole_budget_is_ended_and_says_so(self):
+        self.router.cache.budget_mib = 2000
+        self.chat("A")
+        self.chat("B")
+        self.assertEqual(self.parked(), [])
+        self.assertIn(("end", "A"), self.events)         # the old way: QUIT, conversations to disk
+        self.assertIn("not parked: A: it holds 2.9 GiB, over the 2.0 GiB budget, ended", self.out.getvalue())
+
+    def test_a_ram_refusal_ends_the_model_and_says_why(self):
+        self.REFUSE = {"A": "RAM: 100 MiB free"}
+        self.chat("A")
+        self.chat("B")
+        self.assertIn(("end", "A"), self.events)
+        self.assertIn("not parked: A: RAM: 100 MiB free, ended", self.out.getvalue())
+
+    def test_low_ram_ends_the_least_recently_used_parked_model(self):
+        self.chat("A")
+        self.chat("B")                                   # A is parked now
+        self.assertEqual(self.parked(), ["A"])
+        with mock.patch("serve.router.available_ram_mib", lambda: self.FLOOR - 1):
+            self.router.guard_once()
+        self.assertEqual(self.parked(), [])
+        self.assertIn(("evict", "A"), self.events)
+        self.assertIn(f"under the {self.FLOOR} MiB floor", self.out.getvalue())
+
+    def test_a_parked_engine_that_ended_by_itself_leaves_the_books(self):
+        self.chat("A")
+        self.chat("B")
+        self.engines["A"].up = False                     # it died while parked: nobody is watching it
+        with self.router.park_lock:
+            self.router.prune()
+        self.assertEqual(self.parked(), [])
+        self.assertIn("unparked A: its engine ended", self.out.getvalue())
+
+    def test_unloading_a_parked_model_ends_it_without_waking_it(self):
+        # waking would ask for the VRAM the current model holds now, so an unload has to end it where it sleeps
+        self.chat("A")
+        self.chat("B")
+        self.assertEqual(self.parked(), ["A"])
+        code, body = self.post("/v1/unload", {"model": "A"})
+        self.assertEqual((code, json.loads(body)["status"]), (200, "unloaded"))
+        self.assertIn(("evict", "A"), self.events)
+        self.assertNotIn(("wake", "A"), self.events)
+
+    def test_stopping_ends_the_parked_model_where_it_sleeps(self):
+        self.chat("A")
+        self.chat("B")
+        self.events.clear()
+        self.router.stop()
+        self.assertEqual(self.logged(), [("evict", "A")])
+        self.assertNotIn(("wake", "A"), self.events)
+
+    def test_a_wake_that_was_refused_leaves_the_model_parked(self):
+        # a driver that will not give the state back is not a reason to lose the model: it stays in the books and the
+        # next turn tries again (or the guard ends it), rather than being silently dropped
+        self.chat("A")
+        self.chat("B")                                   # A parked
+        def refuses():
+            raise EngineDied("the driver would not give the state back")
+        self.svcs["A"].load = refuses
+        self.assertEqual(self.chat("A")[0], 503)         # the request is told the model is unavailable...
+        self.assertEqual(self.parked(), ["B", "A"])
+        self.assertIn("A did not load", self.out.getvalue())
+
+
+class NoCache(Base):
+    """Parking off (the default) must behave exactly as it did: a switch ends the model it leaves."""
+
+    def setUp(self):
+        tok = ByteTokenizer()
+        self.events = []
+        self.engines = {n: ParkEngine(tok, n, self.events) for n in ("A", "B")}
+        self.svcs = [Service(e, tok, ChatTemplate.from_file(TEMPLATE), model_name=n) for n, e in self.engines.items()]
+        for e in self.engines.values():
+            e.model_path = f"/packs/{e.name}.basalt"
+        self.router = Router(list(self.svcs))            # no budget: off
+        self.httpd = serve(self.router, port=0)
+        self.port = self.httpd.server_address[1]
+
+    def test_a_switch_still_ends_the_model_it_leaves(self):
+        for name in ("A", "B", "A"):
+            self.assertEqual(self.chat(name)[0], 200)
+        self.assertIn(("end", "A"), self.events)
+        self.assertNotIn(("sleep", "A"), self.events)
+        self.assertNotIn(("wake", "A"), self.events)
+        self.assertIsNone(self.router.cache)
 
 
 if __name__ == "__main__":
