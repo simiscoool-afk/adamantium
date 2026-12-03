@@ -632,6 +632,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="put the model to sleep after this many seconds without requests: its VRAM is freed, its RAM "
                          "copy, conversations and learned expert placement stay, and the next request wakes it in a few "
                          "seconds (Linux; the driver suspends the engine's GPU state)")
+    ap.add_argument("--model-cache-mib", type=int, default=0, metavar="MIB",
+                    help="when the router switches models, sleep the model it left instead of ending it: its weights, "
+                         "experts and conversations stay in RAM and its next request wakes it in seconds instead of "
+                         "loading it again. This is the RAM all parked models together may hold (0 = off, the "
+                         "default); it needs two or more models, and the least recently used one is ended when the "
+                         "budget or the machine's RAM runs out")
     for key, text in (
             ("temperature", "0 = greedy; higher is more random"),
             ("top-p", "nucleus cutoff, 0 < value <= 1 (1 = off)"),
