@@ -11,8 +11,14 @@
 #     broken and nothing has been learned about ERNIE — that is the difference between a measurement and a red tick.
 #   - it is `workflow_dispatch` only. Nothing in ci.yml changes, no PR gains a required check, and merging this file
 #     would add a manual probe, not a gate.
+#   - and, since 2026-12-03, a patched architecture gate. Upstream's cmake/target_arch.cmake refuses to CONFIGURE for
+#     anything but 120/121, so the first runs died after 1m48s having compiled nothing — and run 46772166894's red
+#     check was filed as "ERNIE does not build for sm_86", which is not a thing it said. The probe now widens that
+#     gate to the arch it is asking about, prints what it patched, and stops with its own title if the lines it
+#     patches have moved or if configure is still refused. A policy gate must never again read as an instruction limit.
 #
 # Read the outcome in VERDICT.md (uploaded with every run):
+#   no VERDICT or "Configure refused" -> the job answered nothing: read the CMake Error, not the check mark.
 #   control=0 m0=0  -> ERNIE compiles for Ampere; the port cost is the rebase, not the compiler.
 #   control=0 m0!=0 -> the first real error list for an Ampere ERNIE, with the file and line that produced it.
 #   control!=0      -> this job failed; ignore the m0 line entirely.
@@ -29,7 +35,7 @@ on:
     inputs:
       upstream_sha:
         description: upstream basalt SHA to probe
-        default: c4556f219e94d424a76711e65e528cc457949f45
+        default: 035f9f562879a020c5381828c007666c8fd5d3e1
       arch:
         description: CMAKE_CUDA_ARCHITECTURES to attempt (86 = this fork's Ampere box)
         default: "86"
@@ -55,7 +61,7 @@ jobs:
       # push trigger left ARCH blank and CMake died with "CMAKE_CUDA_ARCHITECTURES must be non-empty if set" — two
       # minutes of red that said nothing about ERNIE. Resolve the defaults here, so the probe means the same thing
       # however it was started.
-      UPSTREAM_SHA: ${{ inputs.upstream_sha || 'c4556f219e94d424a76711e65e528cc457949f45' }}
+      UPSTREAM_SHA: ${{ inputs.upstream_sha || '035f9f562879a020c5381828c007666c8fd5d3e1' }}
       ARCH: ${{ inputs.arch || '86' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -76,6 +82,33 @@ jobs:
           git -C upstream log -1 --format='upstream %h %ad %s' --date=short
           grep -n "set(BASALT_BUILTIN_MODELS" upstream/cmake/models.cmake || true
 
+      - name: Let the probe reach a compiler (upstream's arch gate is a policy, not an answer)
+        run: |
+          set -e
+          # cmake/target_arch.cmake refuses to CONFIGURE for any compute capability but 120/121. Run 46772166894 died
+          # there after 1m48s having compiled nothing, and the red check was read as "ERNIE does not build for Ampere".
+          # That was never the question this job asks: which instructions exist is a fact about the code, which
+          # platforms upstream supports is its own choice. So widen the gate to the single arch being probed - and say
+          # loudly, below, if the gate is not where it was, rather than probing something else.
+          sed -i "s#MATCHES \"^(120|121)\$\"#MATCHES \"^(${ARCH}|120|121)\$\"#" upstream/cmake/target_arch.cmake
+          grep -n "MATCHES \"^(120|121)\|MATCHES \"^(${ARCH}" upstream/cmake/target_arch.cmake
+          grep -q "MATCHES \"^(${ARCH}|120|121)\$\"" upstream/cmake/target_arch.cmake || {
+            echo "::error title=Gate not where it was::target_arch.cmake no longer holds the check this probe patches; re-read it before trusting any verdict"
+            exit 1
+          }
+          # The line below that says `set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")` is the arch of the FP4 /
+          # block-scaled tensor-core targets. `86a` is not an architecture nvcc accepts, so left alone it fails the
+          # CONTROL build - and a failed control is the one outcome that says nothing about ERNIE at all. Dropping the
+          # suffix is also the honest Ampere question: those instructions do not exist here, so let the compiler say
+          # which ERNIE sources actually needed them.
+          sed -i 's#set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")#set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real")#' \
+            upstream/cmake/target_arch.cmake
+          grep -q 'BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real"' upstream/cmake/target_arch.cmake || {
+            echo "::error title=FP4 arch line moved::the probe's second patch found nothing to patch"
+            exit 1
+          }
+          echo "the gate now accepts sm_${ARCH} and the FP4 targets ask for ${ARCH}-real; nothing else is patched"
+
       - name: Configure (one model, one architecture)
         run: |
           set +e
@@ -86,7 +119,16 @@ jobs:
           rc=$?
           echo "configure rc=$rc"
           tail -30 configure.log
-          exit $rc
+          if [ "$rc" != "0" ]; then
+            # A refusal here says nothing about ERNIE's CUDA: no compiler ran. Give it its own title so a red check
+            # can never again be filed as "answered negative" - which is exactly what happened on 2026-12-01.
+            { echo "## Configure refused - this is not an answer about ERNIE"
+              echo '```text'
+              grep -A 6 -m 1 "CMake Error" configure.log || tail -20 configure.log
+              echo '```'; } | tee VERDICT.md
+            echo "::error title=Configure refused (not an ERNIE answer)::sm_${{ env.ARCH }} never reached nvcc; read the CMake Error above before believing anything"
+            exit 1
+          fi
 
       - name: Which ERNIE targets this configure produced
         run: |
@@ -122,6 +164,8 @@ jobs:
             echo "- upstream SHA: ${{ env.UPSTREAM_SHA }}"
             echo "- control (model_qwen4exp): exit $c"
             echo "- m0 (model_ernie55): exit $m"
+            echo "- patched for the probe: the arch gate accepts ${{ env.ARCH }} and the FP4 targets ask for ${{ env.ARCH }}-real (the step prints both)"
+            echo "- what this can answer: whether model_ernie55 COMPILES. The runner has no GPU, so a pass does not say ERNIE runs, or answers correctly, on an Ampere card."
             echo "- \`error:\` lines in m0.log: $(grep -c 'error:' m0.log || true)"
             echo '```text'
             grep -m 30 -E "error:|FAILED:" m0.log || echo "(no compiler errors in m0.log)"
