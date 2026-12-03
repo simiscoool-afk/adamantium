@@ -47,23 +47,28 @@ GiB free on each): **101 of the 103 `gpu` tests pass, 1 skips, 1 fails**, and **
 The same suite run *beside* the serving engine fails 11-12 tests instead, nine of them
 `out of memory` at `cudaMalloc`. That difference is the card being full, not the code.
 
-**The one real failure is `prefill_hc_up_mix_test`, and it is a kernel defect over a band of
+**The one real failure is `prefill_hc_up_mix_test`, and it is a divergence over a band of
 widths, not a single one.** With an empty card it does not report `cuBLAS status 7` at all.
-The `--widths` sweep (PR #53) run on 2026-12-02 at 250 W / 150 W gives, in outputs differing
-from the two steps:
+The `--widths` sweep (PR #53) run on 2026-12-02 at 250 W / 150 W and again on 2026-12-03 at the
+box's present 150 W / 100 W gives the same counts at both caps, in outputs differing from the
+two steps:
 
 | T | bf16 | 8-bit copy |
 |---|---|---|
 | 129 | 184,621 of 1,320,960 | 170,002 |
 | 130-135 | 186,032 → 193,292 | 171,325 → 177,915 |
-| 160 | 229,251 of 1,638,400 | 210,808 |
-| 33, 64, 100, 127, 128, **192**, 256, 257, 258, 384, 385, 512, 513, 1024, 1025, 4099, 16384, 27798 | **0** | **0** |
+| 140, 148, 156, 160 | 200,754 · 212,021 · 223,868 · 229,251 | 184,836 · 195,060 · 205,882 · 210,808 |
+| **161, 168, 176, 184** | 230,635 · 240,771 · 252,225 · 263,870 | 212,078 · 221,463 · 231,936 · 242,500 |
+| **191**, 192, 193, 200, 224, 256, 257, 384, 513, 1024 (and 127, 128, 258, 385, 512, 1025, 4099, 16384, 27798) | **0** | **0** |
 
-So the failing region is **(128, 192)** as probed — 129 through 135 and 160 — and everything
-from 192 up is bitwise equal. That retires three readings at once: it is not a chunk tail
-(513 and 1025 pass), it is not "crossing 128" (192 and 257 cross two tiles and pass), and it
-is not one width. The differing share is near-constant at about 14.0 % of bf16 outputs
-(12.9 % for the 8-bit copy) at every failing width.
+So the failing band is **(128, 184]**: every probed width from 129 to 184 differs and every one
+from 191 up is bitwise equal, which puts the upper edge inside **(184, 191]** — the sweep probes
+185-190 to place it. That retires four readings at once: not a chunk tail (513 and 1025 pass),
+not "crossing 128" (192 and 257 cross two tiles and pass), not a partially-filled second tile
+(191 is 63 rows of the second 128-row tile and it is exact), and not one width. The differing
+share is flat at about 14.0 % of bf16 outputs (12.9 % for the 8-bit copy) up to 184 and then
+drops to exactly zero: a step, not a gradient, which is what a change in the shape-dependent
+path looks like and not what a rounding tail looks like.
 
 **What has never been measured is how big the difference is.** The `max abs 2.864e-07` figure on
 this page comes from section 2, which compares against the CPU double at `T = 27798` — a width
@@ -84,10 +89,13 @@ separates the two remaining explanations:
   zero-filled by `cp.async` with a source size of 0). Predicted gap: O(1), and it would also break
   the CPU-double agreement.
 
-The nightly sweep bisects both edges (136, 144, 152, 159, 161 and 168, 176, 184, 191, 193) and
-now reports the gap alongside the count. If 161-191 fail up to 191, the boundary is a shape
-threshold rather than a tile remainder, and the bitwise oracle itself is what needs changing. No
-cause is claimed before that run reports.
+The sweep bisected the edge and the result went against the prediction written here earlier:
+161, 168, 176 and 184 all differ, and 191 does not. So the boundary is a shape threshold below
+the second tile's halfway point rather than a tile remainder, and the bitwise oracle itself is
+what needs changing. What remains open is narrow: where inside (184, 191] the band stops, and how
+big the gap is. The probe now prints the gap and **no run has reported one yet** — the binary the
+nightly tree builds predates that column — so neither explanation above is favoured by evidence.
+No cause is claimed before the gap is printed.
 
 Two things this closes. An earlier run beside the server saw
 `prefill gemm: cublasGemmEx: cuBLAS status 7` here; that symptom did not reappear on an
