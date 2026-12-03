@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ from unittest import mock
 
 from serve.engine.console import ConsoleLines, parse_xslot
 from serve.engine.mock import MockEngine
-from serve.engine.process import ProcessEngine, log_unparsed
+from serve.engine.process import EngineDied, ProcessEngine, log_unparsed
 from serve.frontend import ChatTemplate
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -43,6 +44,31 @@ for raw in sys.stdin:
         print("XSLOT 0 2 6 40 100 20 5 4/6,2/6", flush=True)
         print("T 66", flush=True)
         print("DONE 2 3 1.0 1.0 stop 2 6 0 0 0 0 0 0.0 0 0", flush=True)
+    elif raw.startswith("QUIT"):
+        break
+'''
+
+# Asks to be told what it is given: one command word per line into $FAKE_RECORD, so a test can read the order the
+# server sends them in and how often. It answers a GEN with one token, and the console with nothing at all - the
+# order is the question here, not the reply.
+ASKING = r'''
+import os, sys
+
+
+def note(line):
+    path = os.environ.get("FAKE_RECORD")
+    if path and line.split():
+        with open(path, "a") as f:
+            f.write(line.split()[0] + "\n")
+
+
+print("INFO engine=fake context=4096", flush=True)
+print("READY 4096 stop", flush=True)
+for raw in sys.stdin:
+    note(raw)
+    if raw.startswith("GEN"):
+        print("T 65", flush=True)
+        print("DONE 1 3 1.0 1.0 stop 1 2 0 0 0 0 0 0.0 0 0", flush=True)
     elif raw.startswith("QUIT"):
         break
 '''
@@ -167,6 +193,83 @@ class Routing(unittest.TestCase):
 
         log_unparsed(LINE, Log())
         self.assertEqual(buf.getvalue(), "")
+
+
+# READY with its input already gone: the console must not be what fails a start.
+DEAF = r'''
+import os, sys, time
+os.close(0)              # the pipe's read end goes BEFORE READY, so the server's next write cannot race it
+print("INFO engine=fake context=4096", flush=True)
+print("READY 4096 stop", flush=True)
+time.sleep(5)
+'''
+
+
+class Asking(unittest.TestCase):
+    """The console is asked for when the engine becomes usable: the tally then covers a request from its first window,
+    and the ask is one line per process rather than one per request."""
+
+    def engine(self, record):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        script = Path(d.name) / "fake_engine.py"
+        script.write_text(ASKING, encoding="utf-8")
+        real = subprocess.Popen
+
+        def spawn(cmd, **kw):               # the engine's own env, plus where the fake is to write what it read
+            kw["env"] = dict(kw.get("env") or os.environ, FAKE_RECORD=str(record))
+            return real([sys.executable, str(script), *cmd[1:]], **kw)
+
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(subprocess, "Popen", spawn):
+            return ProcessEngine("basalt", [], log=str(Path(d.name) / "engine.log"))
+
+    def words(self, record, at_least):
+        """The command words the engine read, once that many have arrived (its writes are its own time)."""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            got = record.read_text(encoding="utf-8").split() if record.exists() else []
+            if len(got) >= at_least:
+                return got
+            time.sleep(0.05)
+        return record.read_text(encoding="utf-8").split() if record.exists() else []
+
+    def test_the_ask_comes_before_the_first_request(self):
+        with tempfile.TemporaryDirectory() as d:
+            record = Path(d) / "commands.txt"
+            engine = self.engine(record)
+            self.addCleanup(engine.close)
+            out = [t for t in engine.generate([1, 2, 3], 2, {}, threading.Event()) if t is not None]
+            self.assertEqual(out, [65])                       # the ask did not disturb the reply
+            got = self.words(record, 2)
+            self.assertEqual(got[0], "STATS", f"the engine read {got} before it read a request")
+            self.assertEqual(got[1], "GEN")
+
+    def test_one_ask_per_engine_process_not_per_request(self):
+        with tempfile.TemporaryDirectory() as d:
+            record = Path(d) / "commands.txt"
+            engine = self.engine(record)
+            self.addCleanup(engine.close)
+            for _ in range(3):
+                [t for t in engine.generate([1, 2, 3], 2, {}, threading.Event()) if t is not None]
+            got = self.words(record, 4)
+            self.assertEqual(got, ["STATS", "GEN", "GEN", "GEN"], "the console was asked for more than once per start")
+
+    def test_an_ask_that_finds_no_input_still_starts_the_engine(self):
+        """The ask is best-effort: an engine that ends, or closes its input, between READY and here is a death the
+        first request reports through the path that already reports every death. Failing the start from the ask would
+        land in restart(), which retries only EngineStartError, and skip the retry it is there to do."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        script = Path(d.name) / "fake_engine.py"
+        script.write_text(DEAF, encoding="utf-8")
+        real = subprocess.Popen
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+                subprocess, "Popen", lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
+            engine = ProcessEngine("basalt", [], log=str(Path(d.name) / "engine.log"))
+        self.addCleanup(engine.close)
+        self.assertEqual(engine.max_context, 4096)             # READY was read: the start itself succeeded
+        with self.assertRaises(EngineDied):                    # the death surfaces where it always has
+            list(engine.generate([1, 2, 3], 2, {}, threading.Event()))
 
 
 class SlotRow(unittest.TestCase):
