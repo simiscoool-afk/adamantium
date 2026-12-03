@@ -1519,14 +1519,13 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
-  # The failure line of the CUDA checks in prefill_hc_up_mix_test, tested with no GPU in sight. The report IS the
-  # deliverable here: an out-of-memory line that omits the call, or prints a free-memory figure nobody read, leaves
-  # the original trap (a full card reported as `cuBLAS status 7`, i.e. a broken kernel) exactly where it was.
+  # The failure line the CUDA checks in prefill_hc_up_mix_test print, tested with no GPU: the report is what a reader
+  # acts on, so it is checked on its own rather than only by the CUDA test that needs a card.
   add_executable(alloc_check_test tests/models/qwen4exp/prefill/alloc_check_test.cpp)
   target_link_libraries(alloc_check_test PRIVATE platform)
   basalt_cpu_test(NAME alloc_check_test COMMAND alloc_check_test)
-  # It formats three strings and prints one line, so 30s is not a budget but a statement: a run of this test that
-  # does not finish in seconds means the runner is sick, and saying so in 30s beats riding ctest's 300s timeout.
+  # It formats three strings and prints one line: 30s states that expectation, so a runner that cannot finish it in
+  # seconds says so instead of riding the suite's 300s timeout alongside the thread-timing tests that need it.
   set_tests_properties(alloc_check_test PROPERTIES TIMEOUT 30)
 
   # Both programs test a Linux-only surface: the cgroup quota files and the Linux affinity backend's headers.

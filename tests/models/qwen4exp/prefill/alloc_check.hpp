@@ -1,14 +1,10 @@
-// tests/models/qwen4exp/prefill/alloc_check.hpp - what a failed CUDA call in a test has to say before it stops
+// tests/models/qwen4exp/prefill/alloc_check.hpp - the failure line of a checked CUDA call
 //
-// Every cudaMalloc and cudaMemcpy in prefill_hc_up_mix_test used to ignore its return. On a card that was full the
-// first visible symptom came several calls later, as `prefill gemm: cublasGemmEx: cuBLAS status 7` — which reads as
-// "the kernel is broken" and sends you after the kernel. That detour cost a week; docs/precision/ada.md records the
-// symptom. So each allocation and copy in that test is now named, checked, and reported with the size it asked for
-// and the memory the card actually had at that moment.
+// One line, carrying the call as written, the bytes it asked for, and the card's free/total as read at that moment.
+// If cudaMemGetInfo itself failed the line says the memory is unknown: a variable's initial 0 is not a measurement,
+// and reporting it as one would blame the card for a number nobody read.
 //
-// The wording lives here, apart from the CUDA calls, for one reason: it can be tested with no GPU at all. An
-// out-of-memory report that omits the call, or invents "0 MiB free" when cudaMemGetInfo also failed, is the same
-// trap wearing a different hat.
+// The wording lives apart from the CUDA calls so that it can be tested with no GPU in sight.
 #pragma once
 
 #include <cstddef>
