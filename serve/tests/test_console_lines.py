@@ -22,7 +22,7 @@ from unittest import mock
 
 from serve.engine.console import ConsoleLines, parse_xslot
 from serve.engine.mock import MockEngine
-from serve.engine.process import ProcessEngine, log_unparsed
+from serve.engine.process import EngineDied, ProcessEngine, log_unparsed
 from serve.frontend import ChatTemplate
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -195,6 +195,16 @@ class Routing(unittest.TestCase):
         self.assertEqual(buf.getvalue(), "")
 
 
+# READY with its input already gone: the console must not be what fails a start.
+DEAF = r'''
+import os, sys, time
+os.close(0)              # the pipe's read end goes BEFORE READY, so the server's next write cannot race it
+print("INFO engine=fake context=4096", flush=True)
+print("READY 4096 stop", flush=True)
+time.sleep(5)
+'''
+
+
 class Asking(unittest.TestCase):
     """The console is asked for when the engine becomes usable: the tally then covers a request from its first window,
     and the ask is one line per process rather than one per request."""
@@ -243,6 +253,23 @@ class Asking(unittest.TestCase):
                 [t for t in engine.generate([1, 2, 3], 2, {}, threading.Event()) if t is not None]
             got = self.words(record, 4)
             self.assertEqual(got, ["STATS", "GEN", "GEN", "GEN"], "the console was asked for more than once per start")
+
+    def test_an_ask_that_finds_no_input_still_starts_the_engine(self):
+        """The ask is best-effort: an engine that ends, or closes its input, between READY and here is a death the
+        first request reports through the path that already reports every death. Failing the start from the ask would
+        land in restart(), which retries only EngineStartError, and skip the retry it is there to do."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        script = Path(d.name) / "fake_engine.py"
+        script.write_text(DEAF, encoding="utf-8")
+        real = subprocess.Popen
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+                subprocess, "Popen", lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
+            engine = ProcessEngine("basalt", [], log=str(Path(d.name) / "engine.log"))
+        self.addCleanup(engine.close)
+        self.assertEqual(engine.max_context, 4096)             # READY was read: the start itself succeeded
+        with self.assertRaises(EngineDied):                    # the death surfaces where it always has
+            list(engine.generate([1, 2, 3], 2, {}, threading.Event()))
 
 
 class SlotRow(unittest.TestCase):

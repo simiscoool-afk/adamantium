@@ -405,7 +405,15 @@ class ProcessEngine:
         # (console.py). STATS is a command of the engine protocol (src/program/serve/README.md), not a probe: an
         # engine that has no console takes any line it does not know as a request, so this ask belongs with the
         # engine that answers it.
-        self._send("STATS")
+        #
+        # Best-effort, because the ask is not the thing that can be wrong here. An engine that ends between READY and
+        # this write leaves a broken pipe, and the error every other path reports for that is EngineDied - which
+        # restart() does not retry (it retries EngineStartError), so failing here would skip a retry the engine had
+        # coming to it. The death is told by the pump and by the next request, as it always was.
+        try:
+            self._send("STATS")
+        except EngineDied:
+            pass
 
     def _note_load(self, status: dict) -> None:
         """The narrator read new lines from the engine's log: the load is working, not wedged. During a start that
