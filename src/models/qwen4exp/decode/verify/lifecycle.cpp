@@ -64,10 +64,16 @@ Verifier::~Verifier() {
         if (kv.second) cudaGraphExecDestroy(kv.second);
     for (auto& kv : commit_bm_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
-    if (arena_b_) cudaFree(arena_b_);
-    if (logit_bias_device_) cudaFree(logit_bias_device_);
-    if (row_bias_device_) cudaFree(row_bias_device_);
-    if (lp_buf_) cudaFree(lp_buf_);
+    // freed and nulled, as row_logprobs() does when it resizes: sampling_.logit_bias names the second of these, so a
+    // pointer that survived its cudaFree would be a read of freed memory for anything that armed the sampler again.
+    if (arena_b_) { cudaFree(arena_b_); arena_b_ = nullptr; }
+    if (logit_bias_device_) {
+        cudaFree(logit_bias_device_);
+        logit_bias_device_ = nullptr;
+        sampling_.logit_bias = nullptr;
+    }
+    if (row_bias_device_) { cudaFree(row_bias_device_); row_bias_device_ = nullptr; }
+    if (lp_buf_) { cudaFree(lp_buf_); lp_buf_ = nullptr; }
     if (h_commitb_) cudaFreeHost(h_commitb_);
     if (h_segb_) cudaFreeHost(h_segb_);
     if (h_qseg_) cudaFreeHost(h_qseg_);
