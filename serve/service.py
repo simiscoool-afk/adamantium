@@ -654,6 +654,18 @@ class Service:
                            started=st.get("started"), path=st.get("path"),
                            prompt_ms=round(st["first_token"] - st["started"], 1)
                            if st.get("first_token") and st.get("started") else None)
+            # The console's figures the server cannot compute itself: acceptance per draft position, and the expert
+            # split with its rates. Absent until the engine answers STATS, so a reader tells "no figures" from a zero.
+            # The row's own drafts_accepted/drafts_offered stay as slot_last and slot_drafts set them: overriding them
+            # here would quietly move the meaning of a field /slots has always had.
+            con = getattr(self.engine, "console", None)
+            # Only once the console has actually answered: a slot row carries these fields when the engine has
+            # sent a count, and not at all before that, which is the contract tests/test_console_page.py
+            # enforces for fields the page is not fed yet (None would read as a figure of zero).
+            if con is not None and con.seen:
+                for k, v in con.slot(i, since=(by_slot[i][0].get("started") if i in by_slot else None)).items():
+                    if k in ("accept_pos", "accept_hist", "hit"):
+                        row[k] = v
             rows.append(row)
         return rows, queue
 

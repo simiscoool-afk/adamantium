@@ -41,7 +41,7 @@ from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, parse_line as logprob_line, \
     token as logprob_token
-from serve.engine import lifeline, suspend
+from serve.engine import console, lifeline, suspend
 from serve.engine.flags import flag_value
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, EngineStartError, EngineStuck, split_err
 from serve.engine.slots import AdmissionQueue
@@ -119,7 +119,7 @@ def relay_auto_flags(line: str) -> bool:
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
 PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
-                  "BADM ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "ENC ", "VIDEO ")
+                  "BADM ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "ENC ", "VIDEO ", "XSLOT ")
 
 
 def log_unparsed(line: str, log) -> None:
@@ -368,6 +368,8 @@ class ProcessEngine:
         self.ended = False                              # READY: alive from here
         # stdout is pumped on a thread so requests can wait with a timeout
         self.lines: queue.Queue = queue.Queue()
+        # the engine's own console counts (console.py): one per engine, so a restart does not report the old process
+        self.console = console.ConsoleLines()
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = next((int(v) for v in (flag_value(args, k) for k in ("--batch", "--slots")) if v), 0)
         self.batch = int(self.info.get("batch_slots") or 0)
@@ -439,6 +441,11 @@ class ProcessEngine:
             if line.startswith("CONV "):                # the conversation cache's figures; never a reply line
                 if self.proc is proc:
                     self.conversation = {**self.conversation, **conversation_facts(line)}
+                continue
+            # the console's per-slot counts (console.py): a line of its own, never a reply line
+            if line.startswith(console.LINES):
+                if self.proc is proc:
+                    self.console.feed(line)
                 continue
             if line.startswith(FATAL_PREFIXES):         # before batch routing
                 if self.proc is proc:

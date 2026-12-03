@@ -117,7 +117,7 @@ not.
 | `GET /props` | what the server is: version, model and alias, geometry, the flags it was started with |
 | `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures, and — always — the lifetime totals with `cost_usd` and the rates it was computed from. `?model=` for one model; `?format=prometheus` (or an `Accept: application/openmetrics-text`) answers Prometheus 0.0.4 text instead of JSON |
 | `GET /status` | the current or last request, its rate, and the tail of its answer |
-| `GET /slots` | one row per decoding slot: what it holds, what it is doing |
+| `GET /slots` | one row per decoding slot: what it holds, what it is doing; and, once the engine reports its console (it answers `STATS` per slot), `accept_pos` and `accept_hist` for the drafts by position and `hit` for the expert tier split — keys absent, not zero, until the engine has sent a line |
 | `GET /api/logs` | the server's own recent log lines |
 | `GET /api/logs/stream` | the same lines as a Server-Sent Events stream: the backlog, then each new one |
 | `GET /api/state/stream` | the whole `/metrics` snapshot plus `slots`, pushed; what the stats page reads |
