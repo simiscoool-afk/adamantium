@@ -28,8 +28,10 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
     }
     if (bias != logit_bias_host_ && !bias.empty()) {
         const size_t bytes = bias.size() * sizeof(float);
+        // on cs_ itself: the stream does not order against a plain cudaMemcpy, so a draw already queued could sample
+        // with a bias that is half written, or with the previous request's. resample_row() uploads its rows this way.
         if ((!logit_bias_device_ && cudaMalloc((void**) &logit_bias_device_, bytes) != cudaSuccess) ||
-            cudaMemcpy(logit_bias_device_, bias.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaMemcpyAsync(logit_bias_device_, bias.data(), bytes, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
             err = "logit_bias: the upload failed";
             return false;
         }

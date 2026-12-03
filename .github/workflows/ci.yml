@@ -40,6 +40,8 @@ jobs:
         run: tools/check_platform_boundary.sh
       - name: Engine log lines
         run: tools/check_stderr_logging.sh
+      - name: Bias uploads name a stream
+        run: tools/check_bias_upload_stream.sh
       - name: Build structure
         run: tools/check_cu_includes.sh
       - name: Binary layout across generators
