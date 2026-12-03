@@ -115,7 +115,7 @@ jobs:
           cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
             -DCMAKE_CUDA_ARCHITECTURES="${{ env.ARCH }}" \
-            -DBASALT_MODELS=ernie55 > configure.log 2>&1
+            -DBASALT_MODELS="qwen4exp;ernie55" > configure.log 2>&1
           rc=$?
           echo "configure rc=$rc"
           tail -30 configure.log
@@ -166,12 +166,24 @@ jobs:
             echo "- m0 (model_ernie55): exit $m"
             echo "- patched for the probe: the arch gate accepts ${{ env.ARCH }} and the FP4 targets ask for ${{ env.ARCH }}-real (the step prints both)"
             echo "- what this can answer: whether model_ernie55 COMPILES. The runner has no GPU, so a pass does not say ERNIE runs, or answers correctly, on an Ampere card."
+            echo "- error lines by area: shared \`src/kernels\` + \`src/prefill\`: $(grep -c 'upstream/src/\(kernels\|prefill\)/' m0.log || true) | the model's own \`src/models/ernie55\`: $(grep -c 'upstream/src/models/ernie55' m0.log || true)"
             echo "- \`error:\` lines in m0.log: $(grep -c 'error:' m0.log || true)"
             echo '```text'
             grep -m 30 -E "error:|FAILED:" m0.log || echo "(no compiler errors in m0.log)"
             echo '```'
           } | tee VERDICT.md
           echo "-----"; cat VERDICT.md
+          n_shared=$(grep -c "upstream/src/\(kernels\|prefill\)/" m0.log 2>/dev/null || echo 0)
+          n_ernie=$(grep -c "upstream/src/models/ernie55" m0.log 2>/dev/null || echo 0)
+          # The first run of the fixed probe (47216767593) put all 37 error lines in upstream's SHARED CUDA
+          # (src/kernels/cuda/gdn_window.cu, dense_ops.cu, moe_tile.cu, src/prefill/mmq/*) and none in
+          # src/models/ernie55/. A failed control with the model itself silent is an answer in its own right - it
+          # says an Ampere rebase dies before it reaches any model - so say that, instead of the generic "the job
+          # is broken" below, which would hide it.
+          if [ "$c" != "0" ] && [ "$n_ernie" = "0" ] && [ "$n_shared" != "0" ]; then
+            echo "::error title=Answered: the Ampere blocker is shared CUDA, not ERNIE::model_ernie55 produced no error of its own; $n_shared error lines are in upstream's src/kernels and src/prefill, so a rebase for sm_${{ env.ARCH }} must patch shared code before any model target can link."
+            exit 1
+          fi
           if [ "$c" != "0" ]; then
             echo "::error title=Control failed::model_qwen4exp did not build, so this job cannot answer anything about ERNIE. Fix the job; do not read a porting obstacle into it."
             exit 1
