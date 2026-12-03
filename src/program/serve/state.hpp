@@ -128,6 +128,12 @@ public:
     /// From READY on the RAM guard watches MemAvailable against the reserve (--ram-reserve-mib); with 0 it never
     /// starts. The disk tier keeps a GiB above that floor either way.
     void start_guard();
+    /// What this build's console answers, as INFO words the server reads before it sends anything. A capability is
+    /// declared by the code that implements it - `STATS` is answered in `Runtime::dispatch`, so it is declared here
+    /// and not by one model's start line. The server needs the word because an unknown line is not an unknown
+    /// command: `dispatch` falls through to `run_request`, so asking a build without the verb would spend the first
+    /// real prompt on a tally nobody asked for. An older engine prints no `stats=`, and a newer server then never asks.
+    static std::string console_words() { return "stats=1 "; }
     virtual bool pipelined() const { return false; }   // batch groups pipelined through layer split stages
     virtual int64_t slot_context(int slot) const = 0;
     virtual bool copy_to_slot(int b, const std::vector<int32_t>& ids, std::string& e) = 0;

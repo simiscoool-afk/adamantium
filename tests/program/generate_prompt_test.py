@@ -49,16 +49,22 @@ def main():
 
             try:
                 slots = None
+                stats = None
                 while True:
                     reply = line()
                     if reply.startswith("INFO "):
                         fields = dict(item.split("=", 1) for item in reply.split()[1:] if "=" in item)
+                        stats = fields.get("stats", stats)
                         if "expert_slots" in fields:
                             slots = int(fields["expert_slots"])
                     if reply.startswith("READY"):
                         break
                 if slots is None or slots <= 0:
                     raise AssertionError("serving did not report its expert cache size")
+                # The console's verb is announced before the server sends a word of it: an unknown line is a request, so
+                # a server that asks a build without STATS spends a real prompt. See src/program/serve/README.md.
+                if stats != "1":
+                    raise AssertionError(f"serving did not advertise its console (INFO stats={stats!r})")
                 base[base.index("--expert-cache") + 1] = str(slots)
                 for prompt in prompts:
                     send(f"GEN 8 temperature=0 {prompt}")

@@ -31,6 +31,12 @@ every call site tests `stats.on` first, so a server that does not read these lin
 The expert figures are those of the run's `DONE`. `XMAP`, the expert map's sample, is not produced here yet: this fork has
 no sampled expert map to draw the line from.
 
+`Runtime::console_words()` adds `stats=1` to the engine's `INFO` line: the verb is declared by the code that answers it, so
+every model that serves through `Runtime` carries the word and a model that overrides `print_info` adds it to its own line.
+The server reads it before it sends anything, because a line the engine does not know is a *request* rather than an error:
+asking a build without the verb would spend a real prompt on a tally nobody wanted. A server that has read a started
+engine's `INFO` and finds no `stats=` does not ask.
+
 A model with its own serving derives from both classes in its own folder; see `src/models/qwen4exp/serve/`.
 
 The protocol text and error paths are shared contracts with the Python server and the benchmark client. A structural
