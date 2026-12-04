@@ -29,7 +29,9 @@ for the same reason: a missing name is not evidence for any one family.
 
 With no `--name`, the pack is called `Qwen3.8-Flash-Next` plus the quant its source file's own name states
 (`…Flash-Next-UD-Q4_K_XL-00001-of-00005.gguf` → `Qwen3.8-Flash-Next UD-Q4_K_XL`); a file name carrying no quant tag
-gives the bare model name rather than a guessed one.
+gives the bare model name rather than a guessed one. Each pack also carries its model's full license text — the Qwen
+Community License 1.0, or Apache-2.0 for Qwen4-35B-A3B, which shares this architecture and says so in
+`general.license`; a checkpoint that declares nothing is told apart by its `embedding_length` of 2048.
 
 A single file cut out of a split download keeps that download's `split.count` and `split.tensors.count`, which describe
 the model it came from rather than the file. It opens as a whole model when every tensor it declares lies inside it,

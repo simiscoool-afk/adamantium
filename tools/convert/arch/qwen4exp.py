@@ -1,4 +1,4 @@
-"""Flash-Next (and any architecture without its own entry)."""
+"""The `qwen4exp` architecture: Flash-Next, and the Qwen4 releases that share it at their own widths."""
 from __future__ import annotations
 
 import re
@@ -31,6 +31,10 @@ FORM = {
 # PLE key encodings the engine reads natively; other quantized keys need --compat-bf16
 NATIVE_PLE_KEY = {"Q2_0", "Q8_0"}
 
+# Qwen's own LICENSE file for Qwen/Qwen4-35B-A3B: Apache-2.0, not the community licence
+APACHE_TEXT = (Path(__file__).resolve().parent.parent / "qwen4-apache-2.0.txt").read_text(encoding="utf-8")
+QWEN4_35B_WIDTH = 2048   # embedding_length of Qwen4-35B-A3B, the Apache-2.0 model of this architecture
+
 
 class Qwen4Exp(Arch):
     name = "qwen4exp"
@@ -46,8 +50,15 @@ class Qwen4Exp(Arch):
                                               and type_name in NATIVE_PLE_KEY)
 
     def license(self, kv):
-        """The model's license, with its full text (the license requires it in every copy)."""
-        lic = {"name": "Qwen Community License 1.0", "text": LICENSE_TEXT}
+        """The model's license, with its full text (the license requires it in every copy).
+
+        This architecture carries two models under two licenses: Flash-Next under the Qwen Community License, and
+        Qwen4-35B-A3B under Apache-2.0. A checkpoint that declares nothing is told apart by its width."""
+        declared = str(kv.get("general.license", "")).lower()
+        if declared == "apache-2.0" or (not declared and kv.get("qwen4exp.embedding_length") == QWEN4_35B_WIDTH):
+            lic = {"name": "Apache License 2.0", "text": APACHE_TEXT}
+        else:
+            lic = {"name": "Qwen Community License 1.0", "text": LICENSE_TEXT}
         if kv.get("general.quantized_by"):
             lic["quantized_by"] = kv["general.quantized_by"]
         return lic
