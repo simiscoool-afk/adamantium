@@ -8,6 +8,7 @@ stop into exit -6. `leave()` waits for the threads, and only skips finalisation 
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,17 @@ def chatter():
         time.sleep(0.01)
 threading.Thread(target=chatter, daemon=True, name="tail").start()
 leave(%s, limit=0.5)
+"""
+
+# The server's own process, asked what finalisation would have to do for it.
+LOGGING = """
+import atexit, json, logging, sys
+from serve import server  # noqa: F401  (the production import graph is the thing under test)
+named = sorted(n for n, x in logging.Logger.manager.loggerDict.items()
+               if isinstance(x, logging.Logger) and x.handlers)
+print(json.dumps({"root": [type(h).__name__ for h in logging.getLogger().handlers],
+                  "named": named, "atexit": atexit._ncallbacks()}), flush=True)
+sys.exit(%s)
 """
 
 
@@ -84,6 +96,23 @@ class LeaveWithThreads(unittest.TestCase):
         self.assertLessEqual(JOIN_S, 1.0,
                              "a real server always has threads that outlive the stop on purpose, and this bound is "
                              "the seconds a stop takes because of them")
+
+    def test_the_server_process_keeps_nothing_for_finalisation_to_flush(self):
+        """The premise under leaving without finalisation, measured in the process it is about.
+
+        `logging.shutdown` is the one atexit callback the server's process registers - the stdlib adds it when
+        `logging` is first imported - and what it does is flush the logging handlers. The server creates none, so the
+        only handler is the stdlib's last-resort one on stderr, the stream `leave()` flushes itself. It has to be
+        measured in a subprocess: pytest puts its own handlers on the root logger of the process that runs tests.
+        The day serve grows a FileHandler or a socket handler this fails, and the answer is to flush the handlers in
+        `leave()` rather than to delete the test - those bytes would otherwise die with the skipped finalisation."""
+        out, rc = self.run_script(LOGGING)
+        self.assertEqual(rc, 0, out[-200:])
+        seen = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(seen["root"], [], "the root logger gained a handler: leave() has to flush it")
+        self.assertEqual(seen["named"], [], f"loggers with their own handlers: {seen['named']}")
+        self.assertEqual(seen["atexit"], 1, "the server's process gained another atexit callback, and leave() "
+                                            "skips them all whenever a thread is stuck")
 
 
 if __name__ == "__main__":

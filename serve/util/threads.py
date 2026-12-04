@@ -44,9 +44,11 @@ def leave(rc: int = 0, limit: float = JOIN_S) -> None:
     would anyway. With one still running there is no safe way through finalisation - flushing stdout can wait forever
     on a lock that thread holds - so the buffered text goes: the server prints its own lines with `flush=True`, and
     a hang or an abort costs more than a last line. A running server usually takes that second path, because the
-    engine anchor and the engine-log tail outlive the stop on purpose; what skipping finalisation gives up is the
-    atexit callbacks and the non-daemon joins, and a stopped server has neither - every thread still alive then is a
-    daemon, and the closers have already ended the engines, the sockets and the temp dirs.
+    engine anchor and the engine-log tail outlive the stop on purpose. What is given up is finalisation's atexit
+    callbacks and its joins of non-daemon threads: this process registers one atexit callback, `logging.shutdown`,
+    which flushes the logging handlers, and the server creates none - its warnings go through the stdlib's
+    last-resort stderr handler, the stream flushed above - and every thread still alive here is a daemon, the closers
+    having ended the engines, the sockets and the temp dirs before this was called.
     """
     if join_daemons(limit):
         os._exit(rc)
