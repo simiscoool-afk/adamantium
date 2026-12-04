@@ -7,6 +7,7 @@ holding a slot get a bounded window to end."""
 from __future__ import annotations
 
 import json
+import io
 import os
 import signal
 import socket
@@ -19,6 +20,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from serve.engine import modelfile  # noqa: F401  (importing it puts tools/ on sys.path)
 from model_file import ModelWriter  # noqa: E402
@@ -114,6 +116,92 @@ class Drain(unittest.TestCase):
     def test_the_bound_is_a_constant_an_operator_can_reason_about(self):
         self.assertGreater(server_module.DRAIN_S, 0)
         self.assertLessEqual(server_module.DRAIN_S, 300, "a stop that takes minutes is a hang, not a drain")
+
+
+class LoadService:
+    """A model whose load is in progress when the stop arrives.
+
+    It ends only when the test says so and then fails the way a real load fails once shutdown's closers have ended
+    its engine, so the swap is the one under test rather than an engine that is merely slow."""
+
+    def __init__(self, name):
+        self.name = self.model = name
+        self.engine = None
+        self.loading, self.load_kind, self.stops = False, "", 0
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def load(self):
+        self.entered.set()
+        self.release.wait(30)
+        raise EngineDied("the engine's stream closed while its start waited for READY")
+
+    def stop(self):
+        self.stops += 1
+
+
+class StopMidLoad(unittest.TestCase):
+    """The other half of a stop: a load that has already started is not work the drain waits for.
+
+    `running` counts replies, so the drain returns at once and the closers end an engine that a load on the router's
+    thread is still reading. The stop now takes that thread with it: `join_worker` is the last step, so the load's
+    own line lands before "[server] stopped" and no thread is left printing when the interpreter finalises."""
+
+    def setUp(self):
+        self.svc = LoadService("one")
+        # Two models: with one, that model is always `current` and the router never swaps, so the load a stop races
+        # only exists in a multi-model server - which is what the config the integration test starts has.
+        self.router = Router([LoadService("two"), self.svc])
+        self.out = io.StringIO()
+        patch = mock.patch("sys.stdout", self.out)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def swapping(self):
+        """The worker is inside this load: what a stop arriving now finds."""
+        self.router.preload(self.svc)
+        self.assertTrue(self.svc.entered.wait(10), "the swap never began")
+
+    def said(self, fragment: str, within: float = 10.0) -> str:
+        """The server's output once it has said `fragment`: a swap reports on its own thread."""
+        deadline = time.monotonic() + within
+        while time.monotonic() < deadline:
+            out = self.out.getvalue()
+            if fragment in out:
+                return out
+            time.sleep(0.05)
+        self.fail(f"the swap never said {fragment!r}; it said: {self.out.getvalue()!r}")
+
+    def test_the_stop_waits_for_the_load_it_cut_short(self):
+        self.swapping()
+        self.router.stop()
+        self.assertFalse(self.router.join_worker(0.3), "the load is still running, and the stop knows it")
+        self.svc.release.set()
+        self.assertTrue(self.router.join_worker(10), "the worker outlived the load it was inside")
+        self.assertFalse(self.router.worker.is_alive())
+
+    def test_a_load_the_stop_ends_is_not_reported_as_a_model_that_failed_to_load(self):
+        self.swapping()
+        self.router.stop()
+        self.svc.release.set()
+        self.assertTrue(self.router.join_worker(10))
+        said = self.out.getvalue()
+        self.assertIn("its load ended with the server", said)
+        self.assertNotIn("did not load", said, "a stop that ends a load logs a stop, not a broken model")
+
+    def test_a_failed_load_while_the_server_runs_still_says_it_did_not_load(self):
+        """The old wording is right for every load that fails on its own; only a stopping server changes its mind.
+
+        It waits for the line rather than joining the worker: the worker stays alive to take the next turn, and only
+        `stopping` ends it - which is why a stop has to ask for that thread by name."""
+        self.swapping()
+        self.svc.release.set()
+        self.assertIn("one did not load", self.said("did not load"))
+        self.assertTrue(self.router.worker.is_alive(), "nothing stopped it: it is waiting for the next turn")
+
+    def test_a_stop_with_no_load_running_waits_for_nobody(self):
+        self.router.begin_drain()
+        self.assertTrue(self.router.join_worker(0.2), "no load had begun: there is no thread to wait for")
+        self.router.stop()
 
 
 class StopMidReply(unittest.TestCase):

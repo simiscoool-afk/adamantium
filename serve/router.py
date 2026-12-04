@@ -190,6 +190,20 @@ class Router:
                     self._evict(svc, "the server is stopping")
         self.stop_telemetry()
 
+    def join_worker(self, seconds: float) -> bool:
+        """Wait up to `seconds` for a swap that is in progress; -> whether that thread is finished.
+
+        `stopping` only keeps the worker from taking the *next* turn: a load it is already inside keeps running while
+        the closers end its engine, which is what turns that load into an error it did not cause. Ending the engine
+        closes the stream its READY wait reads, so this returns quickly; it is the last step of a stop because the
+        worker prints what it found, and a line after "[server] stopped" reads as a broken model rather than as a
+        stop - while the thread that prints it can be killed inside that print by the interpreter shutting down.
+        """
+        worker = self.worker
+        if worker is not None:
+            worker.join(seconds)
+        return worker is None or not worker.is_alive()
+
     def vram(self, reserve_mib):
         """POST /v1/vram: the reserve is the machine's, so a model loaded later applies it too."""
         active = self.shown()
@@ -287,7 +301,10 @@ class Router:
                     self.swap["phase"] = "loading"
             new.load()
         except Exception as e:  # noqa: BLE001 - any failure ends in the batch's error, and the server stays up for the others
-            print(f"[server] error: {new.model} did not load: {e}", flush=True)
+            if self.stopping:      # this stop's closers ended its engine: that is not a model that failed to load
+                print(f"[server] {new.model}: its load ended with the server ({e})", flush=True)
+            else:
+                print(f"[server] error: {new.model} did not load: {e}", flush=True)
             if waking and getattr(new.engine, "asleep", False) is True:     # a wake that was refused leaves it parked
                 with self.park_lock:
                     self.cache.add(new, new.held_mib() or parked_mib)
