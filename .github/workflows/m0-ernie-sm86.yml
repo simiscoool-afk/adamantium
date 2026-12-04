@@ -173,8 +173,13 @@ jobs:
             echo '```'
           } | tee VERDICT.md
           echo "-----"; cat VERDICT.md
-          n_shared=$(grep -c "upstream/src/\(kernels\|prefill\)/" m0.log 2>/dev/null || echo 0)
-          n_ernie=$(grep -c "upstream/src/models/ernie55" m0.log 2>/dev/null || echo 0)
+          # `grep -c` prints 0 and EXITS 1 when it finds nothing, so `|| echo 0` appends a second line and the
+          # variable holds "0\n0" - which fails a `[ = "0" ]` test in exactly the case this classification exists for.
+          # Measured: with the old form the run that found 0 ERNIE errors and 111 shared ones printed the honest
+          # numbers in VERDICT.md and then headed the job "the job is broken". Reproduce:
+          #   n=$(grep -c zzz /tmp/z.log || echo 0); [ "$n" = "0" ] && echo yes || echo no
+          n_shared=$(grep -c "upstream/src/\(kernels\|prefill\)/" m0.log 2>/dev/null || true); n_shared=${n_shared:-0}
+          n_ernie=$(grep -c "upstream/src/models/ernie55" m0.log 2>/dev/null || true); n_ernie=${n_ernie:-0}
           # The first run of the fixed probe (47216767593) put all 37 error lines in upstream's SHARED CUDA
           # (src/kernels/cuda/gdn_window.cu, dense_ops.cu, moe_tile.cu, src/prefill/mmq/*) and none in
           # src/models/ernie55/. A failed control with the model itself silent is an answer in its own right - it
