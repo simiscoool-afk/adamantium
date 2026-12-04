@@ -271,6 +271,7 @@ class ProcessEngine:
             return
         self.unloaded = False            # `ended` stays True until READY
         self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
+        our_log = self.log               # this start's handle: a restart replaces the attribute underneath us
         loading = threading.Event()                     # set once READY: stops the narrator
         log_start = os.path.getsize(log) if log else 0  # where this start's log lines begin
         self.log_start = log_start
@@ -289,7 +290,7 @@ class ProcessEngine:
         except OSError as e:                            # missing or not executable: nothing started, so this is a start error
             loading.set()                               # the narrator stops and the log handle goes back
             if log:
-                self.log.close()
+                our_log.close()
             raise EngineStartError(f"the engine could not be started: {e}", log) from e
         frame_pipes(self.proc, sink is not None)
         proc = self.proc
@@ -343,7 +344,7 @@ class ProcessEngine:
                 proc.stdin.close()
                 proc.stdout.close()
                 if log:
-                    self.log.close()
+                    our_log.close()
             except (OSError, subprocess.TimeoutExpired):
                 pass
             if timed_out:
@@ -1596,7 +1597,9 @@ class ProcessEngine:
 
     def close(self):
         """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs."""
-        proc = self.proc                         # read once: another close() (an idle unload, a restart) clears it
+        # Read once, all three: a restart replaces the process, its pump thread and its log handle together, and
+        # another close() can clear the process mid-flight. The cleanup below belongs to what this close was given.
+        proc, pump, log = self.proc, self.pump, self.log
         if proc is None:
             return
         with self.sleep_lock:                        # a sleep in progress ends first
@@ -1623,15 +1626,15 @@ class ProcessEngine:
             pass
         finally:
             if proc.poll() is not None:
-                if self.pump is not None:
-                    self.pump.join(timeout=2)
+                if pump is not None:
+                    pump.join(timeout=2)
                 try:
                     proc.stdin.close()             # buffered data may flush after exit
                 except OSError:
                     pass
                 proc.stdout.close()
-                if self.log not in (None, subprocess.DEVNULL):
-                    self.log.close()
+                if log not in (None, subprocess.DEVNULL):
+                    log.close()
                 if self.proc is proc:              # else a restart gave the engine a new process: leave that alone
                     self.proc = None
                     self.ended = True

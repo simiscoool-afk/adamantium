@@ -128,5 +128,44 @@ class CloseDuringAStart(unittest.TestCase):
         self.assertIsNone(box.get("error"), f"close() raised {box.get('error')!r}")
 
 
+    def test_a_close_ends_the_log_and_the_pump_it_was_given(self):
+        """The same race, on the two things that belong to a process rather than to an engine.
+
+        A restart replaces `proc`, `pump` and `log` together (the file's own words at `_pump`: "a restart replaces
+        all three"). A close of the OLD process that finishes after that joins the new engine's pump thread and
+        closes the log handle its lines are being written to - after which the pump dies on a closed file and the new
+        engine stops being read, which reads as an engine that said nothing."""
+        engine = ProcessEngine("basalt", [], lazy=True)
+        engine.quit_s = 5.0
+        proc = mock.Mock()
+        proc.stdin, proc.stdout = io.StringIO(), io.StringIO()
+        first, cleared = threading.Event(), threading.Event()
+        closer_log, newer_log = io.StringIO(), io.StringIO()
+        box: dict = {}
+
+        proc.poll.side_effect = lambda: 0 if cleared.is_set() else None      # it exits while the close is parked
+        proc.wait.side_effect = lambda timeout=None, **kw: (
+            (first.set(), cleared.wait(10), 0) if threading.current_thread() is closer else 0)
+        engine.proc, engine.log, engine.pump = proc, closer_log, None
+
+        def close():
+            try:
+                engine.close()
+            except BaseException as e:          # noqa: BLE001
+                box["error"] = e
+
+        closer = threading.Thread(target=close, name="idle-unload")
+        closer.start()
+        self.assertTrue(first.wait(10), "close() never waited for the engine to exit")
+        engine.proc, engine.log, engine.pump = mock.Mock(), newer_log, None     # restart(): a new engine, all three
+        cleared.set()
+        closer.join(30)
+        self.assertFalse(closer.is_alive(), "close() is stuck")
+        self.assertIsNone(box.get("error"), f"close() raised {box.get('error')!r}")
+        self.assertFalse(newer_log.closed, "close() closed the log handle of the engine that had already replaced "
+                                           "the one it was asked to end")
+        self.assertTrue(closer_log.closed, "its own log handle was left open: the cleanup did not finish")
+
+
 if __name__ == "__main__":
     unittest.main()
