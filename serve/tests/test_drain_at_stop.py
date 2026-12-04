@@ -116,6 +116,15 @@ class Drain(unittest.TestCase):
     def test_the_bound_is_a_constant_an_operator_can_reason_about(self):
         self.assertGreater(server_module.DRAIN_S, 0)
         self.assertLessEqual(server_module.DRAIN_S, 300, "a stop that takes minutes is a hang, not a drain")
+        self.assertLessEqual(server_module.LOAD_END_S, 30,
+                             "a load the stop ended has noticed by now or it is not coming back")
+
+    def test_a_forced_stop_does_not_start_waiting_now(self):
+        """A second Ctrl+C prints "forced: ending the replies that are running" - the load's wait has to believe it."""
+        self.assertEqual(server_module.load_end_wait(0), server_module.LOAD_END_S)
+        self.assertLess(server_module.load_end_wait(-1), server_module.LOAD_END_S,
+                        "the operator said do not wait; the stop then waited anyway")
+        self.assertGreater(server_module.load_end_wait(-1), 0.0, "a thread on its way out still gets its moment")
 
 
 class LoadService:
@@ -202,6 +211,22 @@ class StopMidLoad(unittest.TestCase):
         self.router.begin_drain()
         self.assertTrue(self.router.join_worker(0.2), "no load had begun: there is no thread to wait for")
         self.router.stop()
+
+    def test_a_second_ctrl_c_ends_the_wait_instead_of_the_stop(self):
+        """Ctrl+C is SIGINT and the handlers do not ignore it, so it can raise inside `thread.join()`.
+
+        Measured: `join(timeout=10)` on a live daemon came back with KeyboardInterrupt in 0.40 s. Landing that in the
+        stop's last wait would end the process there - no "[server] stopped", no goodbye to the engine - which is the
+        failure the wait was added to prevent, so the interrupt ends the wait instead.
+        """
+        class Interrupted:
+            @staticmethod
+            def join(timeout=None):
+                raise KeyboardInterrupt
+
+        self.router.worker = Interrupted()
+        self.assertTrue(self.router.join_worker(5),
+                        "a forced stop stops waiting; it does not stop dying quietly")
 
 
 class StopMidReply(unittest.TestCase):

@@ -198,10 +198,20 @@ class Router:
         closes the stream its READY wait reads, so this returns quickly; it is the last step of a stop because the
         worker prints what it found, and a line after "[server] stopped" reads as a broken model rather than as a
         stop - while the thread that prints it can be killed inside that print by the interpreter shutting down.
+
+        The wait cannot deadlock: the caller holds nothing the worker needs. The queue's condition is released before
+        a swap begins, and what a swap holds is the model's fifo - wanted only by another load or request, and a stop
+        starts no new one. It can be interrupted, and that is handled here rather than above: `on_stop` ignores a
+        second SIGTERM, but Ctrl+C is SIGINT and still raises, and a signal landing inside this wait must end the
+        wait, not the process - dying here would skip "[server] stopped" and the engine's goodbye, which is the whole
+        failure this path exists to prevent.
         """
         worker = self.worker
-        if worker is not None:
-            worker.join(seconds)
+        try:
+            if worker is not None:
+                worker.join(seconds)
+        except KeyboardInterrupt:
+            return True             # forced twice over: stop waiting, and there is nothing left to warn about
         return worker is None or not worker.is_alive()
 
     def vram(self, reserve_mib):

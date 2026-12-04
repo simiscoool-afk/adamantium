@@ -220,6 +220,6 @@ reply, or a 503 for a request that had not started yet. Something that polls for
 signalling it should expect up to that window — the conversation it holds is written to disk inside it.
 
 A weights load that is in progress is not waited out: its engine is closed with the rest, and the thread running it
-gets 10 s to notice and say its piece. That keeps the stop's own line the last thing the server prints; a load the
+gets 10 s to notice and say its piece — a second Ctrl+C ends that wait too. That keeps the stop's own line the last thing the server prints; a load the
 stop ended is logged as `its load ended with the server`, not as a model that failed to load, though the requests
 that were waiting on it still get their 503.

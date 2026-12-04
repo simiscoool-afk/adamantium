@@ -56,6 +56,14 @@ DRAIN_S = 30.0
 # ... and what a stop waits for a load it has just cut short to notice. Ending the engine closes the stream that
 # load is reading, so it is seconds; the bound is what keeps `systemctl stop` from waiting on a hung start.
 LOAD_END_S = 10.0
+# A stop that was forced - a second Ctrl+C, which already printed that nothing is waited for - does not start
+# waiting now. It takes the moment a thread that is on its way out would need.
+FORCED_LOAD_END_S = 0.5
+
+
+def load_end_wait(drained: int) -> float:
+    """What this stop waits for a load it cut short, from how its drain ended: `drained` < 0 means it was forced."""
+    return FORCED_LOAD_END_S if drained < 0 else LOAD_END_S
 
 
 def fail(msg: str) -> None:
@@ -489,8 +497,8 @@ def main() -> int:
         # still on the router's worker, and it prints what it found. Left alone, that line lands after
         # "[server] stopped" - a model that "did not load" in the log of a clean stop - and the thread can be
         # killed inside the print by an interpreter that is finalising, which aborts the process instead of
-        # exiting. Its engine is gone by now, so this wait is short.
-        if not router.join_worker(LOAD_END_S):
+        # exiting. Its engine is gone by now, so this wait is short; a stop that was forced waits less still.
+        if not router.join_worker(load_end_wait(left)):
             print(tagged("warning", "a load is still running; its lines may follow this one"), flush=True)
 
     def announcer(s: Service, m):

@@ -27,14 +27,20 @@ def daemon_threads() -> list[threading.Thread]:
 
 
 def join_daemons(seconds: float) -> list[threading.Thread]:
-    """Wait up to `seconds` in total for them; -> the ones still running when the wait ran out."""
-    threads, left = daemon_threads(), []
+    """Wait up to `seconds` in total for them; -> the ones still running when the wait ran out.
+
+    A Ctrl+C that lands during the wait ends the wait rather than the exit: the stop has already been asked for and
+    answered by the time this runs, and SIGINT is not one of the signals the server ignores. Letting it raise here
+    would print a traceback over a clean stop and leave by the interpreter's own code instead of the one asked for.
+    """
+    threads = daemon_threads()
     deadline = time.monotonic() + seconds
-    for t in threads:
-        t.join(max(0.0, deadline - time.monotonic()))
-        if t.is_alive():
-            left.append(t)
-    return left
+    try:
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+    except KeyboardInterrupt:
+        pass
+    return [t for t in threads if t.is_alive()]
 
 
 def leave(rc: int = 0, limit: float = JOIN_S) -> None:

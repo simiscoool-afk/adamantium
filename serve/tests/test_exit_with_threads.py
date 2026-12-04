@@ -9,6 +9,7 @@ stop into exit -6. `leave()` waits for the threads, and only skips finalisation 
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,19 @@ print(json.dumps({"root": [type(h).__name__ for h in logging.getLogger().handler
 sys.exit(%s)
 """
 
+# The stop already asked for, interrupted on its way out: a SIGINT timed to land inside `leave()`'s wait.
+INTERRUPTED = """
+import os, signal, sys, threading, time
+from serve.util.threads import leave
+def chatter():
+    time.sleep(30)
+threading.Thread(target=chatter, daemon=True, name="tail").start()
+signal.signal(signal.SIGALRM, lambda *a: os.kill(os.getpid(), signal.SIGINT))
+signal.setitimer(signal.ITIMER_REAL, 0.1)         # it arrives while leave() waits for `chatter`
+print("[server] stopped", flush=True)
+leave(%s, limit=5.0)
+"""
+
 
 class LeaveWithThreads(unittest.TestCase):
     def run_script(self, body: str, rc: int = 0, within: float = 30.0) -> tuple[str, int]:
@@ -96,6 +110,18 @@ class LeaveWithThreads(unittest.TestCase):
         self.assertLessEqual(JOIN_S, 1.0,
                              "a real server always has threads that outlive the stop on purpose, and this bound is "
                              "the seconds a stop takes because of them")
+
+    @unittest.skipUnless(hasattr(signal, "SIGALRM"), "no SIGALRM on this platform")
+    def test_the_exit_survives_a_ctrl_c_that_lands_during_its_wait(self):
+        """A second Ctrl+C during `leave()`'s wait must end the wait, not print a traceback over the stop.
+
+        Self-inflicted SIGINT, timed to land inside the join: measured to interrupt `thread.join(timeout)` in 0.40 s.
+        Without a guard the script dies with a traceback and the interpreter's own exit code; with one the process
+        leaves the way the stop asked it to."""
+        out, rc = self.run_script(INTERRUPTED)
+        self.assertNotIn("Traceback", out, out[-300:])
+        self.assertEqual(rc, 0, out[-300:])
+        self.assertIn("[server] stopped", out)
 
     def test_the_server_process_keeps_nothing_for_finalisation_to_flush(self):
         """The premise under leaving without finalisation, measured in the process it is about.
