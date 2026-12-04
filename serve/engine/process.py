@@ -330,15 +330,18 @@ class ProcessEngine:
         if log:
             narrator.join(2)                            # its lines precede what follows READY
         if self.max_context <= 0:
+            # `proc`, never `self.proc`: shutdown()'s close() can end this very process and clear the attribute while
+            # this start is on its way to naming the failure, and the load then reports "'NoneType' object has no
+            # attribute 'wait'" as a model that did not load instead of a server that is stopping.
             if timed_out:                               # still loading, or hung: end it so the turn is not held
                 try:
-                    self.proc.kill()
+                    proc.kill()
                 except OSError:
                     pass
             try:                                        # close its pipes and our log handle
-                self.proc.wait(timeout=5)
-                self.proc.stdin.close()
-                self.proc.stdout.close()
+                proc.wait(timeout=5)
+                proc.stdin.close()
+                proc.stdout.close()
                 if log:
                     self.log.close()
             except (OSError, subprocess.TimeoutExpired):
@@ -349,17 +352,17 @@ class ProcessEngine:
                 note = ""
             elif errors := start_errors(log, log_start):   # the engine's own reason
                 reason = "; ".join(dict.fromkeys(errors))
-                note = start_exit_note(self.proc.returncode) if engine_crashed(self.proc.returncode) else ""
+                note = start_exit_note(proc.returncode) if engine_crashed(proc.returncode) else ""
             else:
                 own = start_last_line(log, log_start)
                 reason = own or "the engine exited before it was ready"
                 # the exit itself is the story only when the log stayed silent; a crash is always worth naming
-                note = "" if own and not engine_crashed(self.proc.returncode) else \
-                    start_exit_note(self.proc.returncode)
+                note = "" if own and not engine_crashed(proc.returncode) else \
+                    start_exit_note(proc.returncode)
             err = EngineStartError(reason + note + start_failure_hint(log, log_start), log)
             if not timed_out:                              # timed_out: the kill is ours, not the system's end
-                err.exit_words = engine_exit_words(self.proc.returncode)
-                err.crashed = engine_crashed(self.proc.returncode)
+                err.exit_words = engine_exit_words(proc.returncode)
+                err.crashed = engine_crashed(proc.returncode)
             raise err
         self.known_ctx = self.max_context   # survives a failed restart
         # an engine's own version (INFO engine=) beats the BUILD.json fallback
@@ -556,10 +559,11 @@ class ProcessEngine:
                     break
                 except EngineStartError as e:
                     self.failed_starts.append(time.monotonic())      # this try is one of the counted deaths
-                    if self.proc is None:               # the program could not be started: a retry cannot help
+                    proc = self.proc                    # read once: a stop's close() can clear it right here
+                    if proc is None:                    # the program could not be started: a retry cannot help
                         raise
                     try:
-                        self.proc.wait(timeout=60)
+                        proc.wait(timeout=60)
                     except (subprocess.TimeoutExpired, OSError):
                         pass
                     if getattr(e, "crashed", False):    # the system ended it: a second try repeats the crash
@@ -652,11 +656,12 @@ class ProcessEngine:
         """End the engine without giving a sleeping one its GPU state back: the VRAM it left behind is another
         model's now, so it is killed where it sleeps and its RAM-only conversations go with it."""
         with self.sleep_lock:
-            if self.asleep and self.proc is not None:
+            proc = self.proc                            # read once: close() clears it without this lock
+            if self.asleep and proc is not None:
                 self.asleep = False
                 try:
-                    self.proc.kill()
-                    self.proc.wait(timeout=20)
+                    proc.kill()
+                    proc.wait(timeout=20)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
 
@@ -1591,41 +1596,43 @@ class ProcessEngine:
 
     def close(self):
         """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs."""
-        if self.proc is None:
+        proc = self.proc                         # read once: another close() (an idle unload, a restart) clears it
+        if proc is None:
             return
         with self.sleep_lock:                        # a sleep in progress ends first
             if self.asleep:                          # its GPU state back first: QUIT runs CUDA calls
                 self.asleep = False
-                suspend.resume(self.proc.pid)
+                suspend.resume(proc.pid)
         try:
-            if self.proc.poll() is None:
+            if proc.poll() is None:
                 try:
-                    self.proc.stdin.write("QUIT\n")
-                    self.proc.stdin.flush()
-                    self.proc.stdin.close()  # the engine must see EOF before shutdown
-                    self.proc.wait(timeout=self.quit_s)
+                    proc.stdin.write("QUIT\n")
+                    proc.stdin.flush()
+                    proc.stdin.close()  # the engine must see EOF before shutdown
+                    proc.wait(timeout=self.quit_s)
                 except (OSError, ValueError, subprocess.TimeoutExpired):
-                    self.proc.terminate()
-                    self.proc.wait(timeout=20)
+                    proc.terminate()
+                    proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
-            self.proc.kill()
+            proc.kill()
             try:
-                self.proc.wait(timeout=20)
+                proc.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 raise EngineStuck("the engine is still releasing GPU/RAM; retry unloading after it exits") from None
         except OSError:
             pass
         finally:
-            if self.proc.poll() is not None:
+            if proc.poll() is not None:
                 if self.pump is not None:
                     self.pump.join(timeout=2)
                 try:
-                    self.proc.stdin.close()             # buffered data may flush after exit
+                    proc.stdin.close()             # buffered data may flush after exit
                 except OSError:
                     pass
-                self.proc.stdout.close()
+                proc.stdout.close()
                 if self.log not in (None, subprocess.DEVNULL):
                     self.log.close()
-                self.proc = None
-                self.ended = True
-                self.progress, self.last, self.conversation = None, {}, {}
+                if self.proc is proc:              # else a restart gave the engine a new process: leave that alone
+                    self.proc = None
+                    self.ended = True
+                    self.progress, self.last, self.conversation = None, {}, {}
