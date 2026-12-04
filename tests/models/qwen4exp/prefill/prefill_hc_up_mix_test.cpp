@@ -223,6 +223,7 @@ int main(int argc, char** argv) {
     };
 
     // ---------------------------------------------------------------- 1. bitwise vs the two steps
+    int64_t last = 0;   // the width the sweep ended on: the CPU reference below can only sample rows it wrote
     for (int wsel = 0; wsel < 2; ++wsel) {
         const uint16_t* W = wsel == 0 ? dwu : (const uint16_t*) wq;
         for (int64_t T : widths) {
@@ -241,13 +242,19 @@ int main(int argc, char** argv) {
             // A nonzero gap where every plane is identical is a broken measurement, not a broken kernel. This makes
             // any run of the probe check the gap it prints, on the widths that already pass.
             if (bad == 0) expect(gap == 0.0, "identical outputs must report a zero gap at T=" + std::to_string(T));
+            last = T;
         }
     }
     expect(cudaGetLastError() == cudaSuccess, "no CUDA error");
 
     // ---------------------------------------------------------------- 2. CPU reference (sampled tokens of the last run)
+    // "the last run" is the whole sentence: the buffers hold TM rows from the first alloc, and only the last sweep's
+    // rows were ever written. Sampling above it reads untouched cudaMalloc memory (zeros on a fresh card), so the
+    // absolute error equals the largest reference value and the check reports rel 1.000 - a wrong verdict, reached by
+    // the widest list of all (--widths), where the sweep ends wherever it was told to and not at TM.
     {
-        const int64_t T = TM;
+        expect(last > 0, "the sweep ran at least one width, so the reference has rows to sample");
+        const int64_t T = last;
         std::vector<float> mk((size_t) T * N), m2((size_t) T * N);
         CUDA_DO(cudaMemcpy(mk.data(), b.mixed, mk.size() * 4, cudaMemcpyDeviceToHost), mk.size() * 4);
         CUDA_DO(cudaMemcpy(m2.data(), a.mixed, m2.size() * 4, cudaMemcpyDeviceToHost), m2.size() * 4);
