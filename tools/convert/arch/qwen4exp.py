@@ -1,6 +1,8 @@
 """Flash-Next (and any architecture without its own entry)."""
 from __future__ import annotations
 
+import dataclasses
+import re
 from pathlib import Path
 
 from . import Arch, register
@@ -52,6 +54,47 @@ class Qwen4Exp(Arch):
         if sections_from:
             return "Qwen3.8-Flash-Next " + Path(first_gguf).name.split("Next-")[-1].split("-0000")[0]
         return "Qwen3.8-Flash-Next IQ3_XXS"
+
+    def split_source(self, model, kv):
+        """Split the weights llama.cpp's converter stores merged, in place, into the names the engine reads.
+
+        `attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject` and `hc_ffn_down_inject` are one matmul pair each
+        when the source was not pre-quantized: the rows of the first, then the rows of the second. Flash-Next's own
+        GGUFs keep them apart, so both spellings have to work. Each half stays a view of the same bytes - a shape
+        with fewer columns and an offset - because the quantization blocks run along the other axis.
+        """
+        from model_sections import ConvertError
+
+        S = int(kv.get("qwen4exp.ssm.state_size", 0))
+        k_heads, v_heads = int(kv.get("qwen4exp.ssm.group_count", 0)), int(kv.get("qwen4exp.ssm.time_step_rank", 0))
+        lowrank, hc = int(kv.get("qwen4exp.hyper_connection.low_rank", 0)), int(kv.get("qwen4exp.hyper_connection.count", 0))
+        halves = {"attn_qkv_gate": (("attn_qkv", 2 * k_heads * S + v_heads * S), ("attn_gate", v_heads * S)),
+                  "ssm_beta_alpha": (("ssm_beta", v_heads), ("ssm_alpha", v_heads)),
+                  "hc_attn_down_inject": (("hc_attn_down", lowrank), ("hc_attn_inject", hc)),
+                  "hc_ffn_down_inject": (("hc_ffn_down", lowrank), ("hc_ffn_inject", hc))}
+        MERGED = r"attn_qkv_gate|ssm_beta_alpha|hc_attn_down_inject|hc_ffn_down_inject"
+        where = {}
+        for name, (g, t, p) in model.where.items():
+            m = re.fullmatch(rf"(blk\.\d+)\.({MERGED})\.weight", name)
+            if m is None:
+                where[name] = (g, t, p)
+                continue
+            rows = t.shape[1] if len(t.shape) == 2 else 0
+            parts = halves[m.group(2)]
+            want = sum(r for _, r in parts)
+            if rows != want or t.expected_bytes() is None or rows == 0 or t.expected_bytes() % rows:
+                raise ConvertError(
+                    f"{name}: [{', '.join(str(d) for d in t.shape)}] does not hold the {want} columns "
+                    f"{parts[0][0]} + {parts[1][0]} need (check the qwen4exp.ssm and hyper_connection keys)")
+            row_bytes = t.expected_bytes() // rows
+            at = 0
+            for part, n in parts:
+                where[f"{m.group(1)}.{part}.weight"] = (
+                    g, dataclasses.replace(t, name=f"{m.group(1)}.{part}.weight", shape=[t.shape[0], n],
+                                           offset=t.offset + at * row_bytes), p)
+                at += n
+        model.where.clear()
+        model.where.update(where)
 
 
 register(Qwen4Exp())

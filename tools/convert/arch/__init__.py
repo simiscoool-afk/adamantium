@@ -35,6 +35,14 @@ class Arch:
         """A quantized tensor the engine reads from the source bytes as they are."""
         return self.form_of(name) is None
 
+    def split_source(self, model, kv: dict) -> None:
+        """Split source tensors this family stores merged, in place, before any section is laid out.
+
+        A merged weight becomes one `model.where` entry per half the engine reads, each a view of the same bytes:
+        no copy, and the merged name is gone. Default: this family keeps its source tensors as they are.
+        Called by convert.py right after the shards are read, so every step below it sees the split names.
+        """
+
     def license(self, kv: dict) -> dict:
         raise NotImplementedError
 
