@@ -15,6 +15,7 @@ from serve.engine.errors import EngineDied, EngineSilent, EngineStartError, Engi
 from serve.engine.mock import Engine
 from serve.frontend import ChatTemplate, Event, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.util.logbuf import LogBuffer
+from serve.util import vram
 from serve.security import LOOPBACK_NAMES
 from serve.models import Dialect, dialect_for
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
@@ -27,16 +28,21 @@ from serve.config import GRAMMAR_DEFAULT
 from serve.monitor import Monitor
 
 
-def available_ram_mib() -> int | None:
-    """MemAvailable from /proc/meminfo, in MiB; None where there is no such file."""
+def meminfo_mib(key: str) -> int | None:
+    """One line of /proc/meminfo, in MiB; None where the file or the line is not there."""
     try:
         with open("/proc/meminfo", encoding="ascii") as f:
             for line in f:
-                if line.startswith("MemAvailable:"):
+                if line.startswith(f"{key}:"):
                     return int(line.split()[1]) >> 10
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def available_ram_mib() -> int | None:
+    """MemAvailable from /proc/meminfo, in MiB; None where there is no such file."""
+    return meminfo_mib("MemAvailable")
 
 
 # trailing effort turn (effort_end): sentences for the non-default efforts
@@ -423,9 +429,11 @@ class Service:
     sleep_refused_at = None                              # the request an idle sleep was last refused after
     SLEEP_RAM_MARGIN_MIB = 8192                          # RAM left free once the GPU state is in host memory
 
-    def sleep(self, idle_for: float | None = None) -> str:
+    def sleep(self, idle_for: float | None = None, fits=None) -> str:
         """Put the engine to sleep between requests: its VRAM released, its process and RAM state kept, the next
-        request wakes it. "asleep", "not loaded", "busy", "no ram" or "unsupported"."""
+        request wakes it. `fits()` replaces the RAM check - it says why the state may not be held, or None when it
+        may - because the router's reason is the model cache's budget as well as the machine's RAM.
+        "asleep", "not loaded", "busy", "no ram" or "unsupported"."""
         if not hasattr(self.engine, "sleep") or not self.engine.can_sleep():
             return "unsupported"
         if self.stopping.is_set():                      # shutdown: the engine is being ended, not put to sleep
@@ -451,7 +459,7 @@ class Service:
                 return "unsupported"
             t = time.time()
             try:
-                self.engine.sleep(ram_check=self._sleep_fits)
+                self.engine.sleep(ram_check=fits or self._sleep_fits)
             except ValueError as e:
                 if idle_for is not None:
                     self.sleep_refused_at = self.last_request_at or self.started_at
@@ -474,6 +482,53 @@ class Service:
         if avail - used < self.SLEEP_RAM_MARGIN_MIB:
             return f"RAM: {avail} MiB free, {used} MiB of GPU state to hold and {self.SLEEP_RAM_MARGIN_MIB} MiB to keep"
         return None
+
+    def park(self, fits) -> str:
+        """End this model's turn by putting its engine to sleep instead of ending it: process, weights, experts and
+        conversations stay in RAM, the VRAM goes to whoever asks next, and its next request wakes it. `fits()` is the
+        router's own answer to "may this be held" - the cache's budget as well as the machine's RAM. The router calls
+        it between requests, never during one."""
+        out = self.sleep(fits=fits)
+        if out == "asleep" and self.vision is not None and hasattr(self.vision, "unload"):
+            self.vision.unload()             # the encoder holds VRAM too, and it costs little to start again
+        return out
+
+    def _gpu_state_mib(self) -> int | None:
+        """The GPU memory this engine's own process holds: what the driver moves into RAM when it sleeps. None when
+        NVML cannot say, which is never read as zero."""
+        pid = getattr(getattr(self.engine, "proc", None), "pid", None)
+        return vram.process_mib(pid) if pid else None
+
+    def park_need_mib(self) -> int | None:
+        """The RAM this engine would hold asleep, asked BEFORE it sleeps: its own memory plus the GPU state the
+        driver is about to copy in."""
+        own, state = self.engine.held_mib(), self._gpu_state_mib()
+        return None if own is None or state is None else own + state
+
+    def held_mib(self) -> int | None:
+        """The RAM a sleeping engine holds: its process's own memory, which by then includes the GPU state the
+        driver moved there."""
+        return self.engine.held_mib()
+
+    def park_refusal(self, floor_mib: int) -> str | None:
+        """Why this engine may not be held asleep, for the router to print: the sleep's own RAM margin first, then
+        the floor that must stay free once its state is in RAM; None when it may."""
+        why = self._sleep_fits()
+        if why is not None:
+            return why
+        avail, state = available_ram_mib(), self._gpu_state_mib()
+        if avail is not None and state is not None and avail - state < floor_mib:
+            return (f"RAM: {avail} MiB free, {state} MiB of GPU state to hold and the {floor_mib} MiB floor "
+                    "to keep")
+        return None
+
+    def evict(self):
+        """End a parked engine without waking it: its VRAM is another model's now, so there is nothing to bring
+        back and its RAM-only conversations go with it."""
+        with self.fifo:
+            self.engine.discard()
+            if self.vision is not None and hasattr(self.vision, "unload"):
+                self.vision.unload()
 
     def used_vram_mib(self) -> int | None:
         """VRAM in use on the engine's GPUs from NVML (every process on them); None when unreadable."""

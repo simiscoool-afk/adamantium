@@ -96,6 +96,23 @@ After the given seconds without requests, the engine frees its VRAM (the driver 
 RAM copy of the experts stay. The next request wakes it in seconds. Linux only. The server stays awake when the GPU state would not fit in
 free RAM with 8 GiB to spare. `--idle-unload` ends the process instead.
 
+## Parking: `--model-cache-mib`
+
+With several models configured, switching means ending the model you leave and loading the next one from its weights.
+With a budget, the model the router switches away from **sleeps** instead, by the same driver call `--idle-sleep` uses:
+its process, its RAM copy of the experts and its conversations stay, and its VRAM goes to whichever model has the turn.
+Its next request wakes it in seconds instead of loading it again. `0`, the default, keeps the old behaviour.
+
+The number is the RAM all parked models together may hold. The least recently used one is ended when parking another
+would pass the budget, and a model whose own state is bigger than the whole budget is ended at once and says so in the
+log. Parked RAM is not reserved RAM: another process can still take it, so a background check ends parked models,
+oldest first, once available RAM drops under 8 GiB — the same margin a sleep insists on. Starting this needs two or
+more models, the real engine (not `--mock-engine`), and Linux; anything else is refused at startup rather than
+discovered at the first switch.
+
+`POST /models/unload` for a parked model ends it where it sleeps: waking it first would ask for the VRAM the current
+model holds.
+
 ## Loading and unloading on request
 
 `POST /models/load` and `POST /models/unload` — the same endpoints as `/v1/load` and `/v1/unload` — load a model or free

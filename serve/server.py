@@ -27,6 +27,7 @@ from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, model_line, model_settings, sampling_defaults_from_config,
                           sampling_items, shared_line, slot_share, start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
+from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
@@ -308,6 +309,32 @@ def check_models(services: list[Service]) -> None:
             fail(f"--config: {svc.model} and {folders[where]} share the conversation folder {where}: give each its own")
 
 
+def model_cache_plan(a, services: list[Service]) -> tuple[int, int]:
+    """The parked-model budget and the RAM floor to keep, in MiB; (0, 0) when parking is off. The floor is the margin
+    the idle sleep already leaves free, because a parked model is that same thing an engine asleep in RAM held by the
+    driver's checkpoint. A setting that cannot work stops the start here, rather than at the first switch."""
+    if a.model_cache_mib < 0:
+        fail(f"--model-cache-mib {a.model_cache_mib} must be 0 (off) or more")
+    if not a.model_cache_mib:
+        return 0, 0
+    if len(services) < 2:
+        fail("--model-cache-mib parks a model when the router switches to another: it needs two or more models "
+             "in --config")
+    if a.mock_engine:
+        fail("--model-cache-mib needs the engine, not --mock-engine: a mock holds no GPU state to park")
+    if not suspend.available():
+        fail("--model-cache-mib parks a model as an engine asleep in RAM, which is the driver's process checkpoint "
+             "(Linux only); the idle sleep uses the same")
+    floor = Service.SLEEP_RAM_MARGIN_MIB
+    total = service.meminfo_mib("MemTotal")
+    if total is not None and a.model_cache_mib > total - floor:
+        fail(f"--model-cache-mib {a.model_cache_mib} is more than this machine can park: {total} MiB of RAM, "
+             f"{floor} MiB of it kept free")
+    print(tagged("parking", f"up to {a.model_cache_mib} MiB of switched-away models, least recently used out first; "
+                            f"ends one when available RAM drops under {floor} MiB"), flush=True)
+    return a.model_cache_mib, floor
+
+
 def main() -> int:
     ap = build_parser()
     engine_bin = ap.parse_known_args(sys.argv[1:])[0].engine_bin
@@ -367,7 +394,8 @@ def main() -> int:
             owner[s.totals_path] = s.model
         s.load_totals(pricing_cli)
     check_models(services)
-    router = Router(services)
+    cache_mib, ram_floor_mib = model_cache_plan(a, services)
+    router = Router(services, cache_mib, ram_floor_mib)
     svc = router.front
     svc.image_sources = image_sources
     if image_sources.url_hosts or image_sources.dirs or image_sources.remote_only:
@@ -481,6 +509,7 @@ def main() -> int:
         s.start_idle_unload()
         s.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
         s.on_loaded = announcer(s, m)
+    router.start_guard()          # parked models hold RAM nobody reserved for them: this is the back stop
 
     # the one place the addresses and the APIs are printed: the server listens before the model loads
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
