@@ -27,14 +27,15 @@ family's rules. A mapping invented for another model yields a pack of the right 
 it loads, it answers, and nothing says the mapping was guessed. A source with no `general.architecture` is refused
 for the same reason: a missing name is not evidence for any one family.
 
+A single file cut out of a split download keeps that download's `split.count` and `split.tensors.count`, which describe
+the model it came from rather than the file. It opens as a whole model when every tensor it declares lies inside it,
+and is refused as cut short otherwise; the shards of a split model are still checked against those keys.
+
 llama.cpp's own converter stores some matmul pairs as one weight when the checkpoint was not pre-quantized —
 `attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject`, `hc_ffn_down_inject`. `qwen4exp` splits each back into the
 two tensors the engine names, as views of the same bytes rather than copies, before any section is written. A merged
 tensor whose height does not match the model's `ssm` and `hyper_connection` keys is refused, naming those keys.
 
-A single file cut out of a split download keeps that download's `split.count` and `split.tensors.count`, which describe
-the model it came from rather than the file. It opens as a whole model when every tensor it declares lies inside it,
-and is refused as cut short otherwise; the shards of a split model are still checked against those keys.
 
 ## Packs
 
