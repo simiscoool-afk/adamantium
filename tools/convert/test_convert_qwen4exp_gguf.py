@@ -30,9 +30,9 @@ class FakeModel:
 
 
 class SplitMergedTest(unittest.TestCase):
-    def split(self, tensors):
+    def split(self, tensors, kv=KV):
         model = FakeModel(tensors)
-        A.for_architecture("qwen4exp").split_source(model, KV)
+        A.for_architecture("qwen4exp").split_source(model, kv)
         return {n: (t.shape, t.offset, t.type_name) for n, (_, t, _) in model.where.items()}
 
     def test_each_merged_weight_is_two_views_of_its_rows(self):
@@ -58,6 +58,20 @@ class SplitMergedTest(unittest.TestCase):
     def test_a_merged_weight_of_the_wrong_height_is_refused(self):
         with self.assertRaises(S.ConvertError):
             self.split([TensorInfo("blk.0.ssm_beta_alpha.weight", [64, 9], 30, "BF16", 0)])
+
+    def test_a_merged_weight_from_a_pack_without_the_architecture_keys_names_them(self):
+        """The reachable version of the same refusal: a GGUF that carries llama.cpp's merged name but none of the
+        `qwen4exp.*` keys has no height to check against. An operator reading this has to learn which keys to set."""
+        with self.assertRaises(S.ConvertError) as e:
+            self.split([TensorInfo("blk.0.ssm_beta_alpha.weight", [64, 8], 30, "BF16", 0)], kv={})
+        self.assertIn("hyper_connection", str(e.exception))
+
+    def test_a_merged_weight_that_is_not_a_matrix_is_refused_rather_than_crashing(self):
+        """A height comes from `shape[1]`, so a tensor stored flat has none, and a flat tensor with no
+        architecture keys has a wanted height of 0 too — the two match, and the byte count is next, divided by that
+        zero. A crash is not a diagnosis of a malformed pack, so the height guard is checked against 0 first."""
+        with self.assertRaises(S.ConvertError):
+            self.split([TensorInfo("blk.0.ssm_beta_alpha.weight", [32], 30, "BF16", 0)], kv={})
 
     def test_flash_nexts_unmerged_tensors_are_untouched(self):
         t = [TensorInfo("blk.0.attn_qkv.weight", [64, 48], 8, "Q8_0", 0),
