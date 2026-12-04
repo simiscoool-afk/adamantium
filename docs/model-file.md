@@ -27,6 +27,10 @@ family's rules. A mapping invented for another model yields a pack of the right 
 it loads, it answers, and nothing says the mapping was guessed. A source with no `general.architecture` is refused
 for the same reason: a missing name is not evidence for any one family.
 
+With no `--name`, the pack is called `Qwen3.8-Flash-Next` plus the quant its source file's own name states
+(`…Flash-Next-UD-Q4_K_XL-00001-of-00005.gguf` → `Qwen3.8-Flash-Next UD-Q4_K_XL`); a file name carrying no quant tag
+gives the bare model name rather than a guessed one.
+
 A single file cut out of a split download keeps that download's `split.count` and `split.tensors.count`, which describe
 the model it came from rather than the file. It opens as a whole model when every tensor it declares lies inside it,
 and is refused as cut short otherwise; the shards of a split model are still checked against those keys.
