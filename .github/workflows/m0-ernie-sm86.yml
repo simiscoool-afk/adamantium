@@ -1,0 +1,213 @@
+# M0: does upstream's ERNIE model build for Ampere at all?
+#
+# The ERNIE cost study (~/engine-work/ernie-port-cost-2026-12-01.md) found that only `ernie55_kernels` has ever been
+# compiled for sm_86 — the model's session.cpp has not — and that the single sm_90-or-newer instruction anywhere in
+# the ERNIE CUDA is `cp.async.bulk.prefetch.L2.global`, inside `#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900`.
+# That leaves one cheap, falsifiable question, and CI can answer it WITHOUT the 0.6.x rebase: take upstream at a
+# pinned SHA, configure for one architecture and one model, and build it.
+#
+# Two things make the result mean something:
+#   - a CONTROL. The same job builds a model this fork already ships on Ampere. If the control fails, the job is
+#     broken and nothing has been learned about ERNIE — that is the difference between a measurement and a red tick.
+#   - it is `workflow_dispatch` only. Nothing in ci.yml changes, no PR gains a required check, and merging this file
+#     would add a manual probe, not a gate.
+#   - and, since 2026-12-03, a patched architecture gate. Upstream's cmake/target_arch.cmake refuses to CONFIGURE for
+#     anything but 120/121, so the first runs died after 1m48s having compiled nothing — and run 46772166894's red
+#     check was filed as "ERNIE does not build for sm_86", which is not a thing it said. The probe now widens that
+#     gate to the arch it is asking about, prints what it patched, and stops with its own title if the lines it
+#     patches have moved or if configure is still refused. A policy gate must never again read as an instruction limit.
+#
+# Read the outcome in VERDICT.md (uploaded with every run):
+#   no VERDICT or "Configure refused" -> the job answered nothing: read the CMake Error, not the check mark.
+#   control=0 m0=0  -> ERNIE compiles for Ampere; the port cost is the rebase, not the compiler.
+#   control=0 m0!=0 -> the first real error list for an Ampere ERNIE, with the file and line that produced it.
+#   control!=0      -> this job failed; ignore the m0 line entirely.
+
+name: m0-ernie-sm86
+
+# `workflow_dispatch` alone is not enough: GitHub resolves that trigger by filename against the DEFAULT branch, so a
+# workflow that exists only on a probe branch answers `HTTP 404: workflow not found on the default branch` — measured
+# 2026-12-02 when starting the first run. The fix is a `push` trigger pinned to this probe branch: GitHub evaluates
+# the workflow file from the pushed commit, so the probe runs without the file landing on main and without merging.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_sha:
+        description: upstream basalt SHA to probe
+        default: 035f9f562879a020c5381828c007666c8fd5d3e1
+      arch:
+        description: CMAKE_CUDA_ARCHITECTURES to attempt (86 = this fork's Ampere box)
+        default: "86"
+  push:
+    branches: [probe/m0-ernie-sm86]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m0-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CUDA_VERSION: "13.0.2"        # the same version ci.yml installs, so a pass here is a pass on our toolchain
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      # `inputs.*` is EMPTY for every trigger except workflow_dispatch. Run 46771472244 proved it the hard way: the
+      # push trigger left ARCH blank and CMake died with "CMAKE_CUDA_ARCHITECTURES must be non-empty if set" — two
+      # minutes of red that said nothing about ERNIE. Resolve the defaults here, so the probe means the same thing
+      # however it was started.
+      UPSTREAM_SHA: ${{ inputs.upstream_sha || '035f9f562879a020c5381828c007666c8fd5d3e1' }}
+      ARCH: ${{ inputs.arch || '86' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ env.CUDA_VERSION }}
+
+      - name: Fetch upstream at the pinned SHA
+        run: |
+          set -e
+          [ -n "$ARCH" ] || { echo "ARCH resolved empty: refusing to probe (an empty architecture is what broke run 46771472244)"; exit 1; }
+          echo "probing upstream $UPSTREAM_SHA for sm_$ARCH"
+          git init -q upstream
+          git -C upstream remote add origin https://github.com/jesdga95/basalt
+          git -C upstream fetch -q --depth 1 origin "$UPSTREAM_SHA"
+          git -C upstream checkout -q --detach FETCH_HEAD
+          git -C upstream log -1 --format='upstream %h %ad %s' --date=short
+          grep -n "set(BASALT_BUILTIN_MODELS" upstream/cmake/models.cmake || true
+
+      - name: Let the probe reach a compiler (upstream's arch gate is a policy, not an answer)
+        run: |
+          set -e
+          # cmake/target_arch.cmake refuses to CONFIGURE for any compute capability but 120/121. Run 46772166894 died
+          # there after 1m48s having compiled nothing, and the red check was read as "ERNIE does not build for Ampere".
+          # That was never the question this job asks: which instructions exist is a fact about the code, which
+          # platforms upstream supports is its own choice. So widen the gate to the single arch being probed - and say
+          # loudly, below, if the gate is not where it was, rather than probing something else.
+          sed -i "s#MATCHES \"^(120|121)\$\"#MATCHES \"^(${ARCH}|120|121)\$\"#" upstream/cmake/target_arch.cmake
+          grep -n "MATCHES \"^(120|121)\|MATCHES \"^(${ARCH}" upstream/cmake/target_arch.cmake
+          grep -q "MATCHES \"^(${ARCH}|120|121)\$\"" upstream/cmake/target_arch.cmake || {
+            echo "::error title=Gate not where it was::target_arch.cmake no longer holds the check this probe patches; re-read it before trusting any verdict"
+            exit 1
+          }
+          # The line below that says `set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")` is the arch of the FP4 /
+          # block-scaled tensor-core targets. `86a` is not an architecture nvcc accepts, so left alone it fails the
+          # CONTROL build - and a failed control is the one outcome that says nothing about ERNIE at all. Dropping the
+          # suffix is also the honest Ampere question: those instructions do not exist here, so let the compiler say
+          # which ERNIE sources actually needed them.
+          sed -i 's#set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")#set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real")#' \
+            upstream/cmake/target_arch.cmake
+          grep -q 'BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real"' upstream/cmake/target_arch.cmake || {
+            echo "::error title=FP4 arch line moved::the probe's second patch found nothing to patch"
+            exit 1
+          }
+          echo "the gate now accepts sm_${ARCH} and the FP4 targets ask for ${ARCH}-real; nothing else is patched"
+
+      - name: Configure (one model, one architecture)
+        run: |
+          set +e
+          cmake -S upstream -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES="${{ env.ARCH }}" \
+            -DBASALT_MODELS="qwen4exp;ernie55" > configure.log 2>&1
+          rc=$?
+          echo "configure rc=$rc"
+          tail -30 configure.log
+          if [ "$rc" != "0" ]; then
+            # A refusal here says nothing about ERNIE's CUDA: no compiler ran. Give it its own title so a red check
+            # can never again be filed as "answered negative" - which is exactly what happened on 2026-12-01.
+            { echo "## Configure refused - this is not an answer about ERNIE"
+              echo '```text'
+              grep -A 6 -m 1 "CMake Error" configure.log || tail -20 configure.log
+              echo '```'; } | tee VERDICT.md
+            echo "::error title=Configure refused (not an ERNIE answer)::sm_${{ env.ARCH }} never reached nvcc; read the CMake Error above before believing anything"
+            exit 1
+          fi
+
+      - name: Which ERNIE targets this configure produced
+        run: |
+          set +e
+          ninja -C build -t targets all 2>/dev/null | grep -i ernie | head -30 | tee ernie-targets.txt
+          echo "ernie targets listed: $(wc -l < ernie-targets.txt)"
+
+      - name: "Control — build a model this fork already ships on sm_86"
+        id: control
+        run: |
+          set +e
+          cmake --build build --target model_qwen4exp -j "$(nproc)" -- -k 0 > control.log 2>&1
+          rc=$?
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          echo "control (model_qwen4exp) rc=$rc; compiler errors: $(grep -c 'error:' control.log || true)"
+          exit 0
+
+      - name: "M0 — build model_ernie55 for this architecture"
+        id: m0
+        run: |
+          set +e
+          cmake --build build --target model_ernie55 -j "$(nproc)" -- -k 0 > m0.log 2>&1
+          rc=$?
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          echo "m0 (model_ernie55) rc=$rc; compiler errors: $(grep -c 'error:' m0.log || true)"
+          exit 0
+
+      - name: Verdict
+        run: |
+          c="${{ steps.control.outputs.exit }}"; m="${{ steps.m0.outputs.exit }}"
+          {
+            echo "## M0 — model_ernie55 at sm_${{ env.ARCH }}"
+            echo "- upstream SHA: ${{ env.UPSTREAM_SHA }}"
+            echo "- control (model_qwen4exp): exit $c"
+            echo "- m0 (model_ernie55): exit $m"
+            echo "- patched for the probe: the arch gate accepts ${{ env.ARCH }} and the FP4 targets ask for ${{ env.ARCH }}-real (the step prints both)"
+            echo "- what this can answer: whether model_ernie55 COMPILES. The runner has no GPU, so a pass does not say ERNIE runs, or answers correctly, on an Ampere card."
+            echo "- error lines by area: shared \`src/kernels\` + \`src/prefill\`: $(grep -c 'upstream/src/\(kernels\|prefill\)/' m0.log || true) | the model's own \`src/models/ernie55\`: $(grep -c 'upstream/src/models/ernie55' m0.log || true)"
+            echo "- \`error:\` lines in m0.log: $(grep -c 'error:' m0.log || true)"
+            echo '```text'
+            grep -m 30 -E "error:|FAILED:" m0.log || echo "(no compiler errors in m0.log)"
+            echo '```'
+          } | tee VERDICT.md
+          echo "-----"; cat VERDICT.md
+          # `grep -c` prints 0 and EXITS 1 when it finds nothing, so `|| echo 0` appends a second line and the
+          # variable holds "0\n0" - which fails a `[ = "0" ]` test in exactly the case this classification exists for.
+          # Measured: with the old form the run that found 0 ERNIE errors and 111 shared ones printed the honest
+          # numbers in VERDICT.md and then headed the job "the job is broken". Reproduce:
+          #   n=$(grep -c zzz /tmp/z.log || echo 0); [ "$n" = "0" ] && echo yes || echo no
+          n_shared=$(grep -c "upstream/src/\(kernels\|prefill\)/" m0.log 2>/dev/null || true); n_shared=${n_shared:-0}
+          n_ernie=$(grep -c "upstream/src/models/ernie55" m0.log 2>/dev/null || true); n_ernie=${n_ernie:-0}
+          # The first run of the fixed probe (47216767593) put all 37 error lines in upstream's SHARED CUDA
+          # (src/kernels/cuda/gdn_window.cu, dense_ops.cu, moe_tile.cu, src/prefill/mmq/*) and none in
+          # src/models/ernie55/. A failed control with the model itself silent is an answer in its own right - it
+          # says an Ampere rebase dies before it reaches any model - so say that, instead of the generic "the job
+          # is broken" below, which would hide it.
+          if [ "$c" != "0" ] && [ "$n_ernie" = "0" ] && [ "$n_shared" != "0" ]; then
+            echo "::error title=Answered: the Ampere blocker is shared CUDA, not ERNIE::model_ernie55 produced no error of its own; $n_shared error lines are in upstream's src/kernels and src/prefill, so a rebase for sm_${{ env.ARCH }} must patch shared code before any model target can link."
+            exit 1
+          fi
+          if [ "$c" != "0" ]; then
+            echo "::error title=Control failed::model_qwen4exp did not build, so this job cannot answer anything about ERNIE. Fix the job; do not read a porting obstacle into it."
+            exit 1
+          fi
+          if [ "$m" != "0" ]; then
+            echo "::warning title=M0 answered (negative)::model_ernie55 did NOT build for sm_${{ env.ARCH }} — the errors are in VERDICT.md and m0.log"
+          else
+            echo "::notice title=M0 answered (positive)::model_ernie55 BUILT for sm_${{ env.ARCH }} — an Ampere ERNIE is a rebase problem, not a compiler problem"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: m0-sm${{ env.ARCH }}-logs
+          path: |
+            VERDICT.md
+            configure.log
+            ernie-targets.txt
+            control.log
+            m0.log
+          if-no-files-found: warn
+          retention-days: 30
