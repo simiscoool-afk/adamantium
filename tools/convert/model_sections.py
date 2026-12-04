@@ -584,6 +584,11 @@ class PleFp8:
             f.seek(base + sc["data_offsets"][0])
             u = np.frombuffer(f.read(2), dtype="<u2").astype(np.uint32) << 16
         self.scale = float(u.view(np.float32)[0])
+        # the whole table is these codes times this one value: a zero scale writes a table of zeros and a negative one
+        # negates every value, and both stay valid Q8_0 bytes that answer wrongly. Checked where the scale is read, so
+        # the error names the file; a non-finite code is still caught per chunk below.
+        if not (np.isfinite(self.scale) and self.scale > 0.0):
+            raise ConvertError(f"{path}: the PLE scale is {self.scale}, expected finite and positive")
         shards = []
         while f"{stem}shard_{len(shards)}.weight" in head:
             t = head[f"{stem}shard_{len(shards)}.weight"]

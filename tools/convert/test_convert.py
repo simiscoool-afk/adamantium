@@ -586,25 +586,32 @@ class PleFp8Test(unittest.TestCase):
         step = np.abs(ref).max(axis=1, keepdims=True) / 127.0
         self.assertTrue((np.abs(deq - ref) <= step * 0.6 + 1e-9).all())
 
-    def test_reads_safetensors_shards(self):
+    @staticmethod
+    def shard_file(tmp: str, scale_bits: int, rows=(3, 5)):
+        """A one-file checkpoint: an FP8 n-gram table in two shards and one BF16 scalar scale `scale_bits`."""
         rng = np.random.default_rng(2)
-        shards = [rng.integers(0, 0x70, size=(r, S.PLE_DIM), dtype=np.uint8) for r in (3, 5)]
+        codes = [rng.integers(0, 0x70, size=(r, S.PLE_DIM), dtype=np.uint8) for r in rows]
         stem = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding."
-        scale_bf16 = np.array([0x3C23], dtype="<u2")            # 0.0098...
         head, data, at = {}, b"", 0
-        for k, arr, dt in [(stem + "weight_scale", scale_bf16, "BF16"), (stem + "shard_0.weight", shards[0], "F8_E4M3"),
-                           (stem + "shard_1.weight", shards[1], "F8_E4M3")]:
+        for k, arr, dt in [(stem + "weight_scale", np.array([scale_bits], dtype="<u2"), "BF16"),
+                           (stem + "shard_0.weight", codes[0], "F8_E4M3"),
+                           (stem + "shard_1.weight", codes[1], "F8_E4M3")]:
             raw = arr.tobytes()
             head[k] = {"dtype": dt, "shape": list(arr.shape) if arr.ndim > 1 else [1], "data_offsets": [at, at + len(raw)]}
             data += raw
             at += len(raw)
         hb = json.dumps(head).encode()
+        path = Path(tmp) / "t.safetensors"
+        path.write_bytes(struct.pack("<Q", len(hb)) + hb + data)
+        return path, codes
+
+    def test_reads_safetensors_shards(self):
+        scale = 0x3C23                                                # BF16 0.0098...
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "t.safetensors"
-            path.write_bytes(struct.pack("<Q", len(hb)) + hb + data)
+            path, shards = self.shard_file(tmp, scale)
             ple = S.PleFp8(str(path), chunk_rows=4)
             self.assertEqual(ple.rows, 8)
-            self.assertAlmostEqual(ple.scale, float((np.uint32(0x3C23) << 16).view(np.float32)), places=9)
+            self.assertAlmostEqual(ple.scale, float((np.uint32(scale) << 16).view(np.float32)), places=9)
             got = b"".join(S._ple_job(j) for j in ple.jobs())
             self.assertEqual(len(got), ple.nbytes)
             want = b"".join(S.fp8_rows_to_q8_0(a, ple.scale) for a in shards)
@@ -612,6 +619,21 @@ class PleFp8Test(unittest.TestCase):
             import multiprocessing
             with multiprocessing.Pool(2) as pool:
                 self.assertEqual(b"".join(ple.chunks(pool, depth=2)), want)
+
+    def test_a_scale_that_is_not_finite_and_positive_is_refused(self):
+        """Every value in the table is one FP8 code times this scale, so a zero scale answers with a table of zeros and
+        a negative one with every value negated — both valid Q8_0 bytes that nothing downstream can tell apart. The
+        check is here rather than in the per-chunk one, which reports the FP8 table as non-finite when it was the
+        scale that was, and cannot name the file."""
+        for bits, why in ((0x0000, "zero"), (0x8000, "negative zero"), (0xBC23, "negative"), (0x7F80, "infinity"),
+                          (0x7FC0, "NaN")):
+            with self.subTest(scale=why):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path, _ = self.shard_file(tmp, bits)
+                    with self.assertRaises(S.ConvertError) as e:
+                        S.PleFp8(str(path), chunk_rows=4)
+                    self.assertIn("finite and positive", str(e.exception))
+                    self.assertIn(path.name, str(e.exception), "the refusal has to name the file it read")
 
 
 class BoundedImapTest(unittest.TestCase):
