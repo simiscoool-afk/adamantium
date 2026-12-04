@@ -578,8 +578,9 @@ class PleFp8:
             raise ConvertError(f"{path}: {len(scales)} ngram_embedding.weight_scale tensors")
         stem = scales[0][:-len("weight_scale")]
         sc = head[scales[0]]
-        if sc["dtype"] != "BF16" or sc["shape"] != [1]:
-            raise ConvertError(f"{path}: the PLE scale is not one BF16 value")
+        sdt, sshape = sc["dtype"], sc["shape"]
+        if sdt != "BF16" or sshape != [1]:
+            raise ConvertError(f"{path}: the PLE scale is {sdt} {sshape}, expected BF16 [1]")
         with open(path, "rb") as f:
             f.seek(base + sc["data_offsets"][0])
             u = np.frombuffer(f.read(2), dtype="<u2").astype(np.uint32) << 16

@@ -587,17 +587,19 @@ class PleFp8Test(unittest.TestCase):
         self.assertTrue((np.abs(deq - ref) <= step * 0.6 + 1e-9).all())
 
     @staticmethod
-    def shard_file(tmp: str, scale_bits: int, rows=(3, 5)):
-        """A one-file checkpoint: an FP8 n-gram table in two shards and one BF16 scalar scale `scale_bits`."""
+    def shard_file(tmp: str, scale_bits: int, rows=(3, 5), scale_dtype: str = "BF16"):
+        """A one-file checkpoint: an FP8 n-gram table in two shards and one scalar scale in `scale_dtype`. BF16 is
+        given as the raw bits (numpy has no BF16); F32 as the float those bits stand for."""
         rng = np.random.default_rng(2)
         codes = [rng.integers(0, 0x70, size=(r, S.PLE_DIM), dtype=np.uint8) for r in rows]
         stem = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding."
+        scale = (np.uint32(scale_bits) << 16).view(np.float32).tobytes() if scale_dtype == "F32" \
+            else np.array([scale_bits], dtype="<u2").tobytes()
         head, data, at = {}, b"", 0
-        for k, arr, dt in [(stem + "weight_scale", np.array([scale_bits], dtype="<u2"), "BF16"),
-                           (stem + "shard_0.weight", codes[0], "F8_E4M3"),
-                           (stem + "shard_1.weight", codes[1], "F8_E4M3")]:
-            raw = arr.tobytes()
-            head[k] = {"dtype": dt, "shape": list(arr.shape) if arr.ndim > 1 else [1], "data_offsets": [at, at + len(raw)]}
+        for k, raw, dt, sh in [(stem + "weight_scale", scale, scale_dtype, [1]),
+                               (stem + "shard_0.weight", codes[0].tobytes(), "F8_E4M3", list(codes[0].shape)),
+                               (stem + "shard_1.weight", codes[1].tobytes(), "F8_E4M3", list(codes[1].shape))]:
+            head[k] = {"dtype": dt, "shape": sh, "data_offsets": [at, at + len(raw)]}
             data += raw
             at += len(raw)
         hb = json.dumps(head).encode()
@@ -634,6 +636,20 @@ class PleFp8Test(unittest.TestCase):
                         S.PleFp8(str(path), chunk_rows=4)
                     self.assertIn("finite and positive", str(e.exception))
                     self.assertIn(path.name, str(e.exception), "the refusal has to name the file it read")
+
+    def test_a_scale_of_another_dtype_says_what_it_found(self):
+        """Refusing is all the feedback this converter gives for a scale it does not read — BF16 and no other spelling —
+        so the message has to carry what the file held, the way `Checkpoint.need` does for every tensor it reads. An
+        F32 scale is a real export shape (Model Optimizer writes one), not a hypothetical."""
+        for dt, bits in (("F32", 0x3F80), ("F16", 0x3C00)):
+            with self.subTest(dtype=dt):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path, _ = self.shard_file(tmp, bits, scale_dtype=dt)
+                    with self.assertRaises(S.ConvertError) as e:
+                        S.PleFp8(str(path), chunk_rows=4)
+                    message = str(e.exception)
+                    self.assertIn(f"is {dt} [1]", message, message)
+                    self.assertIn("expected BF16", message, message)
 
 
 class BoundedImapTest(unittest.TestCase):
