@@ -12,6 +12,8 @@ import ctypes
 import io
 import json
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -347,6 +349,46 @@ class Parking(Base):
         self.chat("B")
         self.assertIn(("end", "A"), self.events)
         self.assertIn("not parked: A: RAM: 100 MiB free, ended", self.out.getvalue())
+
+    def test_a_busy_model_ends_without_locking_the_parked_books_behind_it(self):
+        """The park's one branch where there is no moment to park: a request still holds the model's FIFO. So the wait
+        is bounded, and the fallback is the pre-cache behaviour - end the model, because the next one needs its VRAM.
+
+        Two things are asserted, and the second is the reason the test exists. The first is the visible outcome: the
+        switch happens, the busy model is ended rather than left half-asleep, and it says so. The second is what the
+        ending must NOT do: `swap_out` waits for the model's own FIFO, so if it ran under `park_lock` a request that
+        never ends would hold the parked books - and with them `guard_once`, every other model's turn and `stop()` -
+        behind a stuck stream. Hence a FIFO that is given back from a timer: while it is held, the books stay open.
+        """
+        with mock.patch("serve.router.PARK_BUSY_WAIT_S", 0.2):
+            self.assertEqual(self.chat("A")[0], 200)
+            self.svcs["A"].fifo.acquire()             # a request in flight: sleep() can only answer "busy"
+            self.addCleanup(self._give_fifo_back, "A")
+            back = threading.Timer(1.2, self._give_fifo_back, ["A"])
+            back.daemon = True
+            back.start()
+            got = []
+            turn = threading.Thread(target=lambda: got.append(self.chat("B")[0]))
+            turn.daemon = True
+            turn.start()
+            time.sleep(0.6)                           # the park waited its 0.2 s; it is in `swap_out`, waiting on me
+            open_books = self.router.park_lock.acquire(blocking=False)
+            if open_books:
+                self.router.park_lock.release()
+            self.assertTrue(open_books, "the parked books were locked behind a request that had not ended")
+            turn.join(60)
+            self.assertEqual(got, [200], "the model that waited for its turn never got it")
+        self.assertIn(("end", "A"), self.events)
+        self.assertNotIn(("sleep", "A"), self.events)  # nothing was left half-asleep
+        self.assertEqual(self.parked(), [])
+        self.assertIn("not parked: A: busy, ended", self.out.getvalue())
+
+    def _give_fifo_back(self, name):
+        """Release a FIFO this test took by hand - once, whether the timer or the cleanup gets there first."""
+        try:
+            self.svcs[name].fifo.release()
+        except RuntimeError:
+            pass
 
     def test_low_ram_ends_the_least_recently_used_parked_model(self):
         self.chat("A")

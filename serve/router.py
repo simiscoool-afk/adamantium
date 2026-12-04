@@ -319,7 +319,8 @@ class Router:
             if out != "busy" or time.time() >= deadline:
                 break
             time.sleep(0.1)
-        with self.park_lock:
+        end_it = False
+        with self.park_lock:                          # the books only: what is ended below is ended outside them
             held = svc.held_mib() if out == "asleep" else None
             if held is not None:
                 over = self.cache.eviction_for(held)
@@ -330,14 +331,19 @@ class Router:
                     for other in over:
                         self._evict(other, f"the budget needs {gib(held)} for {svc.model}")
             if held is None:
-                print(f"[server] not parked: {svc.model}: {why[0] if why else out}, ended", flush=True)
-                svc.swap_out()
-                return
-            self.cache.add(svc, held)
-            print(f"[server] parked {svc.model}: {gib(held)} in RAM, {gib(self.cache.total_mib())} of "
-                  f"{gib(self.cache.budget_mib)} parked", flush=True)
-            for other in self.cache.over_budget():      # it held more than the estimate said
-                self._evict(other, "over the budget")
+                end_it = True
+            else:
+                self.cache.add(svc, held)
+                print(f"[server] parked {svc.model}: {gib(held)} in RAM, {gib(self.cache.total_mib())} of "
+                      f"{gib(self.cache.budget_mib)} parked", flush=True)
+                for other in self.cache.over_budget():  # it held more than the estimate said
+                    self._evict(other, "over the budget")
+        if end_it:
+            # Ended the way a model was ended before there was a cache. Not under `park_lock`: `swap_out` waits for the
+            # model's own FIFO, and a request that never ends would otherwise hold the parked books - and with them
+            # the RAM guard, every other model's turn and the server's shutdown - behind it.
+            print(f"[server] not parked: {svc.model}: {why[0] if why else out}, ended", flush=True)
+            svc.swap_out()
 
     def _evict(self, svc, why: str) -> None:
         """End a parked model: the books first, then its engine. Caller holds `park_lock`."""
