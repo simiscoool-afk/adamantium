@@ -42,6 +42,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
 from serve.router import Router  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
+from serve.util.threads import leave  # noqa: E402
 from serve.util.console import LEGEND, tagged  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
@@ -562,4 +563,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # not sys.exit(): a stop ends with threads of ours still writing, and finalising the interpreter over one of
+    # those loses their last lines or aborts on stdout's lock instead of leaving. See serve/util/threads.py.
+    leave(main())
