@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../cli/tokens.hpp"
+#include "console_stats.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_memory.hpp"
 #include "basalt/core/conversation_store.hpp"
@@ -86,6 +87,9 @@ public:
     }
     int execute();
     Flow dispatch();
+    /// The console's XSLOT lines: at most twice a second while a request runs, and once when it ends. Nothing is
+    /// written until a server sends STATS, and a server sends it only when it reads these lines.
+    void stats_tick(bool force);
     int run_requests();
     int shutdown();
     int init_protocol();
@@ -241,6 +245,7 @@ public:
         int64_t drafts_accepted = 0, drafts_offered = 0;   ///< the request's draft tokens, for BDONE
     };
     std::vector<BSlot> bs{};
+    ConsoleStats stats{};   // what STATS makes the console show: windows, tokens, drafts and lookups per slot
     // ---- idle conversations out of VRAM.  An idle conversation (a cached batch slot's, or the solo session's while
     // no request works there) keeps its KV in VRAM until the work beside it has run kParkAfterBusy seconds: the
     // expert-cache slots its cells hold have then cost that work about what moving it out and back costs, both

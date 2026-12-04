@@ -149,6 +149,10 @@ Flow Request::decode_loop(B& b) {
         for (int i = 0; i < keep; ++i) consumed.push_back(window[(size_t) i]);
         draft_offered += T - 1 - e0;
         draft_accepted += a - e0;
+        if (runtime_.stats.on) {   // the window's own figures, then the cadence check (nothing is written most times)
+            runtime_.stats.window(slot_b, T - 1 - e0, a - e0, rr.emit);
+            runtime_.stats_tick(false);
+        }
         first_window = false;
         bool commit_ok = true, after_ran = false, eos = false;
         std::string cerr;

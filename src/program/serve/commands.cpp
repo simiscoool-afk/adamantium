@@ -35,6 +35,14 @@ std::vector<ImgKey> Runtime::imgs_below(const std::vector<ImgKey>& all, int64_t 
 
 bool Runtime::batch_on() { for (const BSlot& b : bs) if (b.active) return true; return false; }
 
+void Runtime::stats_tick(bool force) {
+    if (!stats.due(ConsoleStats::Clock::now(), force)) return;
+    const std::string lines = stats.slot_lines();
+    if (lines.empty()) return;
+    std::fputs(lines.c_str(), stdout);   // the protocol channel, beside T and DONE
+    std::fflush(stdout);
+}
+
 Flow Runtime::dispatch() {
     if (batch_on() || windows_in_flight()) {
         if (!try_next_line(line)) {
@@ -149,6 +157,11 @@ Flow Runtime::dispatch() {
         line = std::string(bimg ? "GENI 1" : "GEN 1") + e2;
     }
     between_requests(line);
+    if (line == "STATS") {   // the server asks for its console: XSLOT lines from now on (console_stats.hpp)
+        stats.on = true;
+        stats_tick(true);
+        return Flow::next;
+    }
     if (line == "QUIT") return Flow::quit;
     // the watchdog watches a request from here until this iteration ends, whichever way it ends
     struct BusyScope {

@@ -18,6 +18,18 @@ pays no indirect call. `Flow::next` returns to command dispatch; `Flow::error` e
 | The window's order | `decode_loop.hpp`, `reply_rows.hpp` |
 | Completion, slot admission and reports | `request_finish.cpp` |
 | A model that offers only sessions | `session_engine.cpp` |
+| Console figures per slot (`STATS`) | `console_stats.hpp`, `commands.cpp` |
+
+Once the server sends `STATS`, the engine also writes `XSLOT` lines on the same channel as `T` and `DONE`:
+
+    XSLOT <slot> <windows> <tokens> <hits> <lookups> <offloaded> <files> <accepted>/<offered>,...
+
+the counts of one engine run in that slot, from its start (the last field has one entry per draft position). `ConsoleStats`
+(`console_stats.hpp`) counts them on the host from figures the windows already carry, and `Runtime::stats_tick` writes them
+at most twice a second while a window runs and once more when a request ends. Before `STATS` nothing is written at all, and
+every call site tests `stats.on` first, so a server that does not read these lines sees exactly what it saw without them.
+The expert figures are those of the run's `DONE`. `XMAP`, the expert map's sample, is not produced here yet: this fork has
+no sampled expert map to draw the line from.
 
 A model with its own serving derives from both classes in its own folder; see `src/models/qwen4exp/serve/`.
 
