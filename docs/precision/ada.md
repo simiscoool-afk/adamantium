@@ -59,22 +59,30 @@ two steps:
 | 130-135 | 186,032 → 193,292 | 171,325 → 177,915 |
 | 140, 148, 156, 160 | 200,754 · 212,021 · 223,868 · 229,251 | 184,836 · 195,060 · 205,882 · 210,808 |
 | **161, 168, 176, 184** | 230,635 · 240,771 · 252,225 · 263,870 | 212,078 · 221,463 · 231,936 · 242,500 |
+| **185, 186, 187, 188, 189, 190** (probed 2026-12-04 to place the edge) | **0** | **0** |
 | **191**, 192, 193, 200, 224, 256, 257, 384, 513, 1024 (and 127, 128, 258, 385, 512, 1025, 4099, 16384, 27798) | **0** | **0** |
 
-So the failing band is **(128, 184]**: every probed width from 129 to 184 differs and every one
-from 191 up is bitwise equal, which puts the upper edge inside **(184, 191]** — the sweep probes
-185-190 to place it. That retires four readings at once: not a chunk tail (513 and 1025 pass),
+So the failing band is **(128, 184]**, and the edge is now placed: every probed width from 129 to
+184 differs and **185 is bitwise equal**, as are 186-193 and everything above. That retires four
+readings at once: not a chunk tail (513 and 1025 pass),
 not "crossing 128" (192 and 257 cross two tiles and pass), not a partially-filled second tile
 (191 is 63 rows of the second 128-row tile and it is exact), and not one width. The differing
 share is flat at about 14.0 % of bf16 outputs (12.9 % for the 8-bit copy) up to 184 and then
 drops to exactly zero: a step, not a gradient, which is what a change in the shape-dependent
 path looks like and not what a rounding tail looks like.
 
-**What has never been measured is how big the difference is.** The `max abs 2.864e-07` figure on
-this page comes from section 2, which compares against the CPU double at `T = 27798` — a width
-where the two paths are already bitwise equal — so it says nothing about the band. The widths
-probe now prints the largest absolute and relative gap per width, which is the number that
-separates the two remaining explanations:
+**How big the difference is: 2.384e-07, at every failing width, both paths.** Measured on
+2026-12-04 at 150 W / 100 W with the probe carrying PR #57's gap column — `129: 2.384e-07
+(5.421e-05 relative bf16, 7.942e-05 for the 8-bit copy)` and the identical absolute gap at 135,
+140, 152, 160, 168, 176 and 184. That is 2^-22: **one fp32 unit in the last place** at the
+magnitudes these rows reach, unchanged across the whole 55-token span of the band: the differing
+count grows (184,621 at 129 to 263,870 at 184) only because the product does, the share stays at
+14.0 %, and the largest error never moves. (The `max abs 2.864e-07` figure this page used to
+quote came from section 2, which compares against the CPU double at `T = 27798` — a width where the
+two paths are already equal — so it was never a measurement of the band. It still stands for
+`T = 27798` itself, and it is nearly the same number.)
+
+The number separates the two remaining explanations, and it favours the first:
 
 - **The reference moves, not the kernel.** `two_steps` multiplies through
   `cublasGemmEx(..., CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT)` (`prefill/gemm.cu`), and `DEFAULT`
@@ -88,6 +96,17 @@ separates the two remaining explanations:
   `UM_BD = 32` columns per block, grid `(N/UM_BD, ceil(T/UM_BM))`, out-of-range token rows
   zero-filled by `cp.async` with a source size of 0). Predicted gap: O(1), and it would also break
   the CPU-double agreement.
+
+**Read against those predictions, the band is the reference moving, not the kernel being wrong.**
+2.384e-07 is the ~1e-7 the moving cuBLAS algorithm predicts and not the O(1) a `gr_up_mix` defect
+predicts; and the CPU-double agreement holds at every width where that check samples rows the sweep
+actually wrote (`rel 2.232e-07` at `T = 27798` on the same binary the same night — the check itself
+has a bug when `--widths` ends below `T = 27798`, which PR #66 fixes, and that is the only reason it
+appeared to fail). What the band therefore says about the engine is nothing: it says the
+`CUBLAS_GEMM_DEFAULT` reference is not shape-stable, which is why the test compares against it
+bitwise. The open action is to make that comparison algorithm-stable (pin the cuBLAS algorithm, or
+compare with a tolerance and keep the bitwise check only where the algorithms agree) — not to go
+hunting in `gr_up_mix`.
 
 The sweep bisected the edge and the result went against the prediction written here earlier:
 161, 168, 176 and 184 all differ, and 191 does not. So the boundary is a shape threshold below
