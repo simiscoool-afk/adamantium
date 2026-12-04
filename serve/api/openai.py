@@ -11,14 +11,13 @@ from serve.frontend import Event
 from serve.service import Service
 
 
-def checked_n(req: dict) -> int:
-    """`n`: one choice per request, so any other value is a 400 asked for before the answer starts rather than a
-    silently shorter reply. Absent or null is the default; the engine generates one sequence, so 1 is the only
-    answer that is true. A bool is refused rather than read as the int it also is."""
+def checked_n(req: dict) -> None:
+    """`n`: the engine generates one sequence per request, so anything but 1 is a 400 asked for before the answer
+    starts rather than a silently shorter reply. Absent or null is the default. A bool is refused rather than read as
+    the int it also is."""
     n = req.get("n")
     if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n != 1):
         raise ValueError(f"n: only 1 choice per request, not {n!r}")
-    return 1
 
 
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None, live=None):

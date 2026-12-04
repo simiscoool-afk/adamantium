@@ -902,8 +902,7 @@ def make_handler(target: Service | Router):
             check_format(req.get("response_format"))
             self.svc.require_grammar(req.get("response_format"))
             checked_sampling(req)                             # a sampling value out of range is a 400 likewise
-            checked_n(req)                                    # the engine generates one sequence: more than 1 is a
-                                                                  # 400 asked for here, not an answer with fewer choices than were asked for
+            checked_n(req)                                    # and an n other than 1: the engine makes one sequence
             self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
             req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
             self._take_turn(bool(req.get("stream")))
