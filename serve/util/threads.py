@@ -13,9 +13,11 @@ import sys
 import threading
 import time
 
-# What an exit waits for the threads of its own process. Long enough for a thread to write what it already has and
-# notice it is done; short enough that one stuck thread cannot turn a stop into a hang.
-JOIN_S = 3.0
+# What an exit waits for the threads of its own process. A thread that is merely mid-`print()`, or that has one line
+# left before it notices the server stopped, is a few milliseconds behind; the bound is kept low because a real
+# server always has threads that outlive the stop on purpose (the engine anchor, waiting on its queue so a killed
+# server takes its engine with it; the engine-log tail, polling a file), and their wait is the stop's own delay.
+JOIN_S = 0.5
 
 
 def daemon_threads() -> list[threading.Thread]:
@@ -38,10 +40,13 @@ def join_daemons(seconds: float) -> list[threading.Thread]:
 def leave(rc: int = 0, limit: float = JOIN_S) -> None:
     """End the process, keeping what its threads had left to say. Never returns.
 
-    With every thread finished, this is an ordinary exit: the buffers are flushed and the interpreter shuts down the
-    way it would anyway. With one still running there is no safe way through finalisation - flushing stdout can wait
-    on a lock that thread holds forever, and not flushing it is what aborts - so the buffered text goes: everything
-    the server prints itself is printed with `flush=True`, and a hang or an abort is worth more than a last line.
+    With every thread finished this is an ordinary exit: buffers flushed, the interpreter shutting down the way it
+    would anyway. With one still running there is no safe way through finalisation - flushing stdout can wait forever
+    on a lock that thread holds - so the buffered text goes: the server prints its own lines with `flush=True`, and
+    a hang or an abort costs more than a last line. A running server usually takes that second path, because the
+    engine anchor and the engine-log tail outlive the stop on purpose; what skipping finalisation gives up is the
+    atexit callbacks and the non-daemon joins, and a stopped server has neither - every thread still alive then is a
+    daemon, and the closers have already ended the engines, the sockets and the temp dirs.
     """
     if join_daemons(limit):
         os._exit(rc)

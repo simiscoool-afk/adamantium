@@ -81,7 +81,9 @@ class LeaveWithThreads(unittest.TestCase):
 
     def test_the_bound_is_short_enough_to_be_part_of_a_stop(self):
         from serve.util.threads import JOIN_S
-        self.assertLessEqual(JOIN_S, 10.0, "an exit that waits minutes is a hang with better manners")
+        self.assertLessEqual(JOIN_S, 1.0,
+                             "a real server always has threads that outlive the stop on purpose, and this bound is "
+                             "the seconds a stop takes because of them")
 
 
 if __name__ == "__main__":
