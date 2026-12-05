@@ -39,7 +39,10 @@ class Turn:
 
 def load_failure(name: str, e: Exception) -> Exception:
     """The error a waiting request gets for a failed load: the kind the API maps to its status, naming the model."""
-    text = f"{name} did not load: {e}"
+    # A swap fails in one of two halves and `_swap` records which on the exception: blaming the model the caller asked
+    # for is wrong when that model never started because the one being displaced refused to end. With no note this is
+    # the load-side wording, which is what a plain failed load does mean.
+    text = f"{getattr(e, 'swap_failure', None) or f'{name} did not load'}: {e}"
     if isinstance(e, EngineStartError):
         return EngineStartError(text, e.log)
     return (type(e) if isinstance(e, (GpuBusy, EngineStuck)) else EngineDied)(text)
@@ -300,8 +303,10 @@ class Router:
             new.engine.load_status = {}
         print(f"[server] {f'swap {old.model} ->' if old else 'loading'} {new.model} ({waiting} waiting)"
               f"{', waking it' if waking else ''}", flush=True)
+        stage = "loading"                            # which half of the swap the try below is in; see the except
         try:
             if old is not None:
+                stage = "parking"
                 if self.cache is not None:
                     self._park(old)
                 else:
@@ -309,12 +314,17 @@ class Router:
                 with self.cv:
                     self.current = None
                     self.swap["phase"] = "loading"
+                stage = "loading"
             new.load()
         except Exception as e:  # noqa: BLE001 - any failure ends in the batch's error, and the server stays up for the others
             if self.stopping:      # this stop's closers ended its engine: that is not a model that failed to load
                 print(f"[server] {new.model}: its load ended with the server ({e})", flush=True)
             else:
-                print(f"[server] error: {new.model} did not load: {e}", flush=True)
+                if stage == "parking":
+                    # The model being displaced is what failed; the requested one was never started. Kept on the
+                    # exception because load_failure() builds the client's message from the requested name.
+                    e.swap_failure = f"{old.model} would not end, so {new.model} was not started"
+                print(f"[server] error: {getattr(e, 'swap_failure', f'{new.model} did not load')}: {e}", flush=True)
             if waking and getattr(new.engine, "asleep", False) is True:     # a wake that was refused leaves it parked
                 with self.park_lock:
                     self.cache.add(new, new.held_mib() or parked_mib)
