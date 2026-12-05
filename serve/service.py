@@ -244,6 +244,9 @@ class Service:
     def stop(self):
         """Shutdown has begun: a request still in flight no longer restarts the engine."""
         self.stopping.set()
+        self.engine.stopping = True               # ... and neither does a load sitting between its retry tries: with
+                                                  # RESTART_RETRY_S (15 s) longer than the stop's own wait (10 s), that
+                                                  # spawn would land after the server has already exited
 
     def load_progress(self) -> dict | None:
         """The running load: {"kind": "weights" | "wake", and for weights "percent", "gib"} from the engine's log, else None."""
