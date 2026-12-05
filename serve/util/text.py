@@ -76,6 +76,55 @@ class Detokenizer:
 OPENAI_MAX_STOP = 4                                  # OpenAI's `stop` limit
 
 
+def cap_tokens(value, field: str = "max_tokens") -> int:
+    """A request's token cap as the engine wants it: a whole number; 0 and -1 mean the rest of the context.
+
+    The routes read this with `int(value or 0)`, outside the block that turns a ValueError into a 400. JSON
+    gives a client more shapes than that can handle. Measured on `9f5aa053` against `/v1/chat/completions`:
+
+    ```
+    null / false / {} / []   -> 200, capped at "the rest of the context" (they are falsy, so `or 0` took over)
+    true                     -> 200, cap of ONE token        1.5 -> 200, cap of one token (truncated)
+    {"a": 1} / [16]          -> 400 "the request body could not be read (TypeError)" - the body read fine, and the
+                                 server logged a traceback - because `int()` rejects them
+    NaN                      -> 400 "cannot convert float NaN to integer"
+    Infinity                 -> **the connection is closed with no HTTP response at all** (OverflowError)
+    ```
+
+    So a template that leaves a slot unfilled silently asks for the whole window, and one that sends `Infinity` gets a
+    dropped connection rather than an error. This refuses every non-number by name instead, keeps the documented `0`
+    and `-1`, and keeps accepting numeric strings because clients send them.
+    """
+    want = f"{field}: expected a whole number of tokens (0 or -1 for the rest of the context)"
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("+-").isdigit():
+            return int(text)
+    elif isinstance(value, int) and not isinstance(value, bool):
+        return value
+    elif isinstance(value, float) and value.is_integer():     # NaN and Infinity both answer False here
+        return int(value)
+    raise ValueError(f"{want}, not {value!r}")
+
+
+OPENAI_CAP_FIELDS = ("max_completion_tokens", "max_tokens")
+
+
+def cap_of(req: dict, *fields: str) -> int:
+    """The first of `fields` the request set, as a token cap - the precedence the routes have always used.
+
+    `fields` defaults to the OpenAI pair rather than to nothing: a caller that forgets them should get the rule the
+    OpenAI route uses, not a silent cap of 0 (which is "no limit" here, the wrong direction to fail in).
+    """
+    for f in fields or OPENAI_CAP_FIELDS:
+        v = req.get(f)
+        if v is not None:
+            return cap_tokens(v, f)
+    return 0
+
+
 def stop_strings(req: dict) -> list[str]:
     """The request's stop strings (OpenAI `stop` or Anthropic `stop_sequences`), empties dropped; ValueError if bad."""
     req = req or {}
