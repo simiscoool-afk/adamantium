@@ -65,6 +65,9 @@ Flow Request::complete() {
                 (long long) dc.ram_blobs, (long long) dc.file_blobs, dc.file_mb, (long long) read_n,
                 (long long) dc.offloaded);
     std::fflush(stdout);
+    if (runtime_.stats.on)   // the run's expert lookups as DONE reported them, then the request's last console lines
+        runtime_.stats.lookups_end({dc.hits, dc.lookups, dc.offloaded, dc.file_blobs});
+    runtime_.stats_tick(true);
     // no swap stays in flight between requests: the last round's copies land once the reply is out
     if (!tiers_settle()) {
         std::printf("ERR an adaptive refill failed\n");
