@@ -11,6 +11,7 @@ context are rejected with a 400, never truncated.
 """
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import signal
@@ -19,6 +20,13 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+# Before the serve imports below, so it covers a fault in one of those too. This process talks to the CUDA driver
+# through ctypes (serve/engine/suspend.py: ctypes.CDLL("libcuda.so.1")) - a fault inside a driver call kills the
+# server where Python has no frame to report, and measured on 2026-12-05 an uncaught SIGSEGV or SIGABRT leaves
+# ZERO bytes on stderr: the engine log then says only that the process stopped. With the handler on, the same crash
+# leaves the fatal-signal line, the Python frames of the thread that faulted and its C stack (~1.6 KB).
+faulthandler.enable()
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
