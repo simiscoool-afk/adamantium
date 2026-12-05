@@ -320,7 +320,7 @@ def make_handler(target: Service | Router):
             shaped = {"error": filled}
             return {"type": "error", **shaped} if request_path(self.path).startswith("/v1/messages") else shaped
 
-        def _json(self, code, obj, retry_after=None):
+        def _json(self, code, obj, retry_after=None, allow=None):
             if code >= 400:
                 obj = self._envelope(code, obj)                   # the same envelope whether or not the stream started
             if getattr(self, "svc", None) is not None:
@@ -333,9 +333,20 @@ def make_handler(target: Service | Router):
             self._cors()
             if retry_after:                        # only for an answer that means the same request later
                 self.send_header("Retry-After", str(int(retry_after)))
+            if allow:                              # what to use instead; see do_HEAD
+                self.send_header("Allow", allow)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            self._send_body(body)
+
+        def _send_body(self, body: bytes) -> None:
+            """The body of a response - except for HEAD, whose answer is these headers, `Content-Length` included.
+
+            Every site that gets here has already built the whole body and put its length in a header, so a client that
+            asks "how big" and one that asks "what" are told the same number, which is the only promise HEAD makes.
+            """
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _died(self, e) -> str:
             """An engine error's message; the restart hint applies while the server runs."""
@@ -351,6 +362,25 @@ def make_handler(target: Service | Router):
             self._refusal(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
             return False
 
+        # An endless body has no honest HEAD answer: it never finishes, so there is no Content-Length to promise.
+        # 405 with Allow says what to do instead; the alternative is a client that hangs, or one that reads the
+        # length a streaming response never sends and decides the server is broken.
+        HEAD_REFUSED = {"/api/logs/stream": "the log feed, pushed as it is written",
+                        "/api/state/stream": "the whole /metrics snapshot, pushed on change"}
+
+        def do_HEAD(self):
+            """HEAD is GET with the body left out (RFC 9110: a resource that answers GET answers HEAD).
+
+            Without this method `http.server` answers 501 for every path, so an uptime probe or a `curl -I` gets
+            "Not Implemented" from a server that is healthy - which is how this was found: `/health` answered 200 to
+            GET and 501 to HEAD, and nothing in between explains that to whoever is writing the probe.
+            """
+            path = request_path(self.path)
+            if path in self.HEAD_REFUSED:
+                why = f"{path} is {self.HEAD_REFUSED[path]}: it has no end for HEAD to report a length for - use GET"
+                return self._json(405, {"error": {"message": why}}, allow="GET, OPTIONS")
+            self.do_GET()
+
         def do_GET(self):
             path = request_path(self.path)
             if path.startswith("/fonts/"):
@@ -365,7 +395,7 @@ def make_handler(target: Service | Router):
                 self.send_header("Cache-Control", "max-age=86400")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self._send_body(body)
                 return
             if path.startswith("/web/"):
                 name = path[len("/web/"):]
@@ -382,7 +412,7 @@ def make_handler(target: Service | Router):
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self._send_body(body)
                 return
             if path == "/api-monitor" and not monitor.ENABLED:
                 self._json(404, {"error": {"message": "not found"}})   # --api-monitor turns the whole feature on
@@ -393,7 +423,7 @@ def make_handler(target: Service | Router):
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self._send_body(body)
                 return
             if path == "/api/monitor":
                 if not monitor.ENABLED:
@@ -423,7 +453,7 @@ def make_handler(target: Service | Router):
                         self.send_header("Cache-Control", "no-cache")
                         self.send_header("Content-Length", str(len(body)))
                         self.end_headers()
-                        self.wfile.write(body)
+                        self._send_body(body)
                         return
                     shown = router.shown() if name is None else router.service_for(name)
                     if shown is None:
@@ -445,7 +475,7 @@ def make_handler(target: Service | Router):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self._send_body(body)
             elif path in ("/health", "/api/health"):
                 shown = router.shown()
                 load = shown.load_progress()
