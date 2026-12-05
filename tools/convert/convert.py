@@ -345,8 +345,9 @@ def convert(a) -> None:
 
     if out.parent and not out.parent.exists():
         die(f"{out.parent} does not exist")
-    if partial.exists():
-        partial.unlink()
+    if partial.exists() and not dry:
+        partial.unlink()          # a plan-only run writes nothing at all, so it leaves a concurrent or
+                                  # aborted run's staging file where it is: --dry-run promises no writes
     w = DryWriter() if dry else ModelWriter(str(partial))
     job = Job(w)
     ok = False
@@ -850,15 +851,16 @@ def main():
     ap.add_argument("--workers", type=int, default=16, help="with --checkpoint: converter processes")
     ap.add_argument("--force", action="store_true", help="overwrite --out")
     ap.add_argument("--dry-run", action="store_true",
-                    help="with --gguf: print every section's offset and size and write nothing")
+                    help="with --gguf: print every section's offset and size and write nothing; refused by the "
+                         "other build modes, which have no plan to print and would write a pack")
     a = ap.parse_args()
     if a.requant_dense_q6k:
-        if a.sections_from or a.gguf or a.dense_q8_0:
+        if a.sections_from or a.gguf or a.dense_q8_0 or a.dry_run:
             ap.error("--requant-dense-q6k takes only --checkpoint, --out, --workers and --force")
         requant_dense(a)
         return
     if a.sections_from and a.checkpoint:
-        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.mtp_dense_index or a.mtp_dense_sha256:
+        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.mtp_dense_index or a.mtp_dense_sha256 or a.dry_run:
             ap.error("--checkpoint with --sections-from takes only --out, --name, --mtp-dense, --dense-q8-0, --workers and --force")
         if not Path(a.checkpoint).is_dir():
             ap.error(f"missing input: {a.checkpoint}")
@@ -867,7 +869,7 @@ def main():
         from_checkpoint(a)
         return
     if a.sections_from and a.mtp_dense:
-        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.no_vision or a.checkpoint or a.dense_q8_0:
+        if a.gguf or a.mmproj or a.mtp_source or a.draft_vocab or a.no_vision or a.checkpoint or a.dense_q8_0 or a.dry_run:
             ap.error("dense-only --sections-from takes only --mtp-dense-index, --mtp-dense-sha256, --out, --name and --force")
         if not a.mtp_dense_index or not a.mtp_dense_sha256:
             ap.error("dense-only --sections-from needs --mtp-dense-index and --mtp-dense-sha256")
