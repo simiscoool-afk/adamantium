@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -219,6 +220,42 @@ class ConvertTest(unittest.TestCase):
         convert.convert(self.args())
         m = self.model()
         self.assertEqual(planned, {k: m.sections[k][1] for k in m.names()})
+
+    def test_dry_run_is_refused_by_the_modes_that_never_read_it(self):
+        """`--dry-run` promises "print the plan, write nothing", and three of the four build modes never consult the
+        flag: they went to a real pack. Each mode guard enumerates the flags it takes, and `--dry-run` was missing
+        from all three lists, so the one flag that means "do not write" was the one that got through.
+        """
+        out = self.t / "out.basalt"
+        for argv in (["--requant-dense-q6k", str(self.t / "in.basalt"), "--checkpoint", str(self.t),
+                      "--dry-run", "--out", str(out)],
+                     ["--sections-from", str(self.t / "draft.basalt"), "--checkpoint", str(self.t),
+                      "--dry-run", "--out", str(out)],
+                     ["--sections-from", str(self.t / "draft.basalt"), "--mtp-dense",
+                      str(self.t / "d.safetensors"), "--dry-run", "--out", str(out)]):
+            err = io.StringIO()
+            with self.subTest(mode=" ".join(argv[:2])):
+                args = ["convert.py", *argv]
+                with mock.patch.object(sys, "argv", args), contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as cm:
+                        convert.main()
+                    self.assertEqual(2, cm.exception.code, "argparse's own refusal code")
+                    # "takes only" are the mode guard's own words. The dense-only mode would otherwise exit two
+                    # lines later for an unrelated reason (its index and sha256 are absent), which reads as a pass
+                    # while the hole stays open - so name which guard fired, not only that one did.
+                    self.assertIn("takes only", err.getvalue(),
+                                  f"{argv[:2]} refused for another reason: {err.getvalue().strip()[-60:]}")
+                self.assertFalse(out.exists(), f"--dry-run wrote a pack for {argv[:2]}")
+
+    def test_a_dry_run_leaves_a_staging_file_it_did_not_create(self):
+        """`<out>.partial` belongs to a build that is running now or crashed earlier. The plan-only path deleted one
+        before printing its sizes, and a build whose staging path disappears fails at its own `os.replace`. A run
+        that promises no writes takes nothing away either."""
+        stale = self.t / "out.basalt.partial"
+        stale.write_bytes(b"a build that is still writing")
+        self.planned()                                   # the --dry-run path, through this file's own helper
+        self.assertTrue(stale.exists(), "--dry-run deleted a staging file it never created")
+        self.assertEqual(b"a build that is still writing", stale.read_bytes())
 
     # ---------------------------------------------------------------- refusals and options
     def test_no_vision_and_overwrite(self):
