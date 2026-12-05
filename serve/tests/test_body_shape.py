@@ -2,7 +2,8 @@
 
 The reader walks the client's JSON. Anything it does not expect has to be reported as the request's fault — a
 traceback on the server's stderr and a dropped connection is undebuggable from the client side and reads as a
-crash to every SDK."""
+crash to every SDK. A field whose value the server cannot honour is answered the same way: several choices of one
+prompt are refused, not quietly answered with one."""
 from __future__ import annotations
 
 import json
@@ -87,6 +88,33 @@ class BodyShape(unittest.TestCase):
 
     def test_a_body_that_is_not_json_at_all_is_a_400(self):
         self.assertEqual(self.post(b"this is not json")[0], 400)
+
+    def test_more_choices_than_the_engine_makes_is_a_400(self):
+        """`n` asks for several completions of one prompt. This engine generates one sequence, so the two possible
+        answers are a refusal and a lie: a 200 holding fewer choices than were asked for reads as success."""
+        for bad in (0, 2, 5, "1", 1.0, True):
+            with self.subTest(n=bad):
+                message = self.assert_bad_request({"model": "basalt", "messages": [{"role": "user", "content": "hi"}],
+                                                   "n": bad})
+                self.assertIn("n:", message, "the client has to learn which field to change")
+
+    def test_one_choice_is_what_every_request_already_gets(self):
+        """1, null and absent are the same request, and all three are answered — a check that refuses the bad values
+        by also refusing the good ones would be a way to break the endpoint."""
+        for n in (1, None):
+            with self.subTest(n=n):
+                status, out = self.post({"model": "basalt", "messages": [{"role": "user", "content": "hi"}], "n": n})
+                self.assertEqual(status, 200, out)
+                self.assertEqual(len(out["choices"]), 1)
+        status, out = self.post({"model": "basalt", "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 200, out)
+
+    def test_a_stream_asking_for_more_than_one_choice_is_refused_before_it_opens(self):
+        """The position of the check is the whole fix: once a stream is open the status is already a 200, so the only
+        answer left would be a short one."""
+        status, out = self.post({"model": "basalt", "stream": True, "n": 3,
+                                 "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 400, out)
 
 
 if __name__ == "__main__":
