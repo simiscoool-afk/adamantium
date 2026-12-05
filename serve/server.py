@@ -42,6 +42,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
 from serve.router import Router  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
+from serve.util.threads import leave  # noqa: E402
 from serve.util.console import LEGEND, tagged  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
@@ -52,6 +53,17 @@ STOP_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") 
 # What a stop waits for the replies that are running to finish, before the engine is ended. A long answer can
 # outlast it, and a second stop ends the wait: the bound is what keeps `systemctl stop` a stop and not a hang.
 DRAIN_S = 30.0
+# ... and what a stop waits for a load it has just cut short to notice. Ending the engine closes the stream that
+# load is reading, so it is seconds; the bound is what keeps `systemctl stop` from waiting on a hung start.
+LOAD_END_S = 10.0
+# A stop that was forced - a second Ctrl+C, which already printed that nothing is waited for - does not start
+# waiting now. It takes the moment a thread that is on its way out would need.
+FORCED_LOAD_END_S = 0.5
+
+
+def load_end_wait(drained: int) -> float:
+    """What this stop waits for a load it cut short, from how its drain ended: `drained` < 0 means it was forced."""
+    return FORCED_LOAD_END_S if drained < 0 else LOAD_END_S
 
 
 def fail(msg: str) -> None:
@@ -459,7 +471,8 @@ def main() -> int:
     def shutdown():
         """Everything the wait loop's stop path closes, from whichever point the stop arrived. The replies that are
         already running go first: closing an engine ends them mid-sentence, and a client reads that as the server
-        dying on an answer rather than as a stop."""
+        dying on an answer rather than as a stop. A load in progress goes last: it is on the router's thread, and
+        its engine is one of the closers, so it only ends after them."""
         router.begin_drain()                       # nothing new starts, and what is queued is told so
         try:
             left = router.wait_for_drain(DRAIN_S)
@@ -480,6 +493,13 @@ def main() -> int:
                 for s in services:
                     if getattr(s.engine, "proc", None):
                         s.engine.proc.kill()
+        # Last, because it is the one thing here that runs on another thread: a load the closers just ended is
+        # still on the router's worker, and it prints what it found. Left alone, that line lands after
+        # "[server] stopped" - a model that "did not load" in the log of a clean stop - and the thread can be
+        # killed inside the print by an interpreter that is finalising, which aborts the process instead of
+        # exiting. Its engine is gone by now, so this wait is short; a stop that was forced waits less still.
+        if not router.join_worker(load_end_wait(left)):
+            print(tagged("warning", "a load is still running; its lines may follow this one"), flush=True)
 
     def announcer(s: Service, m):
         first_load, said_video = [True], [False]
@@ -551,4 +571,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # not sys.exit(): a stop ends with threads of ours still writing, and finalising the interpreter over one of
+    # those loses their last lines or aborts on stdout's lock instead of leaving. See serve/util/threads.py.
+    leave(main())

@@ -200,6 +200,39 @@ class Tail(unittest.TestCase):
             self.wait_for(b, 1)
             self.assertEqual(b.since(0)[0][0]["msg"], "hello")
 
+    def test_a_stop_flag_ends_the_tail(self):
+        """The engine-log threads are daemons with no owner, so an exit can only hope the interpreter is finished
+        with them. With a flag the caller sets the tail returns, and the thread can be joined like any other."""
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "engine.log"
+            log.write_text("", encoding="utf-8")
+            stop = threading.Event()
+            b = LogBuffer()
+            th = threading.Thread(target=tail_file, args=(b, str(log), "eng", 0.02, stop), daemon=True)
+            th.start()
+            time.sleep(0.1)                       # it has to be inside the loop for the flag to have to end it
+            stop.set()
+            th.join(5)
+            self.assertFalse(th.is_alive(), "the tail ignored its stop flag and is still polling the file")
+
+    def test_a_stop_loses_no_line_the_file_already_held(self):
+        """Stopping must not cost the last lines of a run: the point of the tail is the engine's final words, and a
+        shutdown that drops them is worse than one that waits."""
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "engine.log"
+            log.write_text("", encoding="utf-8")
+            b, stop = LogBuffer(), threading.Event()
+            th = threading.Thread(target=tail_file, args=(b, str(log), "eng", 0.02, stop), daemon=True)
+            th.start()
+            time.sleep(0.1)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("basalt: ended, 3 conversations flushed\n")     # written, closed, and only then stopped
+            stop.set()
+            th.join(5)
+            self.assertFalse(th.is_alive(), "the tail ignored its stop flag")
+            self.assertIn("basalt: ended, 3 conversations flushed", [x["msg"] for x in b.since(0)[0]],
+                          "the tail stopped before delivering a line the file already held")
+
 
 class Tty(io.StringIO):
     def isatty(self):

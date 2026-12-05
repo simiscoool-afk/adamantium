@@ -32,7 +32,7 @@ the request comes from the server's own address, so a page loaded across the net
 
 | Status | What it means | `Retry-After` | Send it again? |
 |---|---|---|---|
-| 400 | the request itself: a body that is not JSON of the expected shape, a field of the wrong type | none | no — the same body fails again |
+| 400 | the request itself: a body that is not JSON of the expected shape, a field of the wrong type, a field the server cannot honour (`n` above 1: the engine generates one sequence) | none | no — the same body fails again |
 | 401 | missing or wrong key | none | no — the key is the problem |
 | 403 | a `Host` or `Origin` the server will not answer, or a control sent from somewhere other than the server's own page | none | no |
 | 404 | no such path, or a model this server does not serve | none | no |
@@ -218,3 +218,8 @@ A stop that lands while replies are running lets them finish, up to 30 s, and re
 begins. A second `SIGTERM` or Ctrl+C ends that wait at once. A client therefore sees one of two things: its own
 reply, or a 503 for a request that had not started yet. Something that polls for the process to exit after
 signalling it should expect up to that window — the conversation it holds is written to disk inside it.
+
+A weights load that is in progress is not waited out: its engine is closed with the rest, and the thread running it
+gets 10 s to notice and say its piece — a second Ctrl+C ends that wait too. That keeps the stop's own line the last thing the server prints; a load the
+stop ended is logged as `its load ended with the server`, not as a model that failed to load, though the requests
+that were waiting on it still get their 503.
