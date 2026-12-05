@@ -1,7 +1,9 @@
 """Several models behind one server: routing by name, swaps by process, turns under mixed traffic, failed loads."""
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import threading
 import time
@@ -520,6 +522,29 @@ class Turns(Base):
 
 
 class FailedLoad(Base):
+    def test_a_swap_blocked_by_the_outgoing_model_names_that_model(self):
+        """`_swap`'s try covers parking the old model *and* loading the new one, so a single `except` cannot assume
+        which half failed. When the model being displaced refuses to end, the requested model was never started: naming
+        it sends an operator to the wrong model file, and the same wrong name is what the client's error carries."""
+        self.assertEqual(self.chat("A")[0], 200)                    # A is current, so the next request swaps
+
+        def refuse():
+            raise RuntimeError("the engine is busy (1 request running)")
+
+        self.svcs["A"].swap_out = refuse
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status, body = self.chat("B")
+        said = out.getvalue()
+        self.assertEqual(status, 503, body)
+        self.assertIn("A would not end, so B was not started: the engine is busy", said)
+        self.assertNotIn("B did not load", said, "the console blames the model that was never started")
+        self.assertIn("A would not end, so B was not started", body, "the client gets a different name than the log")
+        self.assertNotIn("B did not load", body)
+        self.assertNotIn(("start", "B"), self.events, "B's engine started even though the swap failed before it")
+        # and the failed swap costs nothing: A is still current and still serves
+        self.assertEqual(self.chat("A")[0], 200, "a refused park left the router unable to serve the model it had")
+
     def test_waiting_clients_get_the_error_and_the_server_stays_up(self):
         self.assertEqual(self.chat("A")[0], 200)
         self.engines["B"].fail = "not enough device memory"
