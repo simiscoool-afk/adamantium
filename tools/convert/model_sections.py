@@ -578,12 +578,18 @@ class PleFp8:
             raise ConvertError(f"{path}: {len(scales)} ngram_embedding.weight_scale tensors")
         stem = scales[0][:-len("weight_scale")]
         sc = head[scales[0]]
-        if sc["dtype"] != "BF16" or sc["shape"] != [1]:
-            raise ConvertError(f"{path}: the PLE scale is not one BF16 value")
+        sdt, sshape = sc["dtype"], sc["shape"]
+        if sdt != "BF16" or sshape != [1]:
+            raise ConvertError(f"{path}: the PLE scale is {sdt} {sshape}, expected BF16 [1]")
         with open(path, "rb") as f:
             f.seek(base + sc["data_offsets"][0])
             u = np.frombuffer(f.read(2), dtype="<u2").astype(np.uint32) << 16
         self.scale = float(u.view(np.float32)[0])
+        # the whole table is these codes times this one value: a zero scale writes a table of zeros and a negative one
+        # negates every value, and both stay valid Q8_0 bytes that answer wrongly. Checked where the scale is read, so
+        # the error names the file; a non-finite code is still caught per chunk below.
+        if not (np.isfinite(self.scale) and self.scale > 0.0):
+            raise ConvertError(f"{path}: the PLE scale is {self.scale}, expected finite and positive")
         shards = []
         while f"{stem}shard_{len(shards)}.weight" in head:
             t = head[f"{stem}shard_{len(shards)}.weight"]
