@@ -31,6 +31,12 @@ A single file cut out of a split download keeps that download's `split.count` an
 the model it came from rather than the file. It opens as a whole model when every tensor it declares lies inside it,
 and is refused as cut short otherwise; the shards of a split model are still checked against those keys.
 
+llama.cpp's own converter stores some matmul pairs as one weight when the checkpoint was not pre-quantized —
+`attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject`, `hc_ffn_down_inject`. `qwen4exp` splits each back into the
+two tensors the engine names, as views of the same bytes rather than copies, before any section is written. A merged
+tensor whose height does not match the model's `ssm` and `hyper_connection` keys is refused, naming those keys.
+
+
 ## Packs
 
 - `dense`: F32 and BF16 tensors. `gguf`: quantized non-expert tensors. `experts`: routed experts per layer.
