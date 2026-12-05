@@ -10,6 +10,13 @@ applied to another produce a pack that loads and answers with wrong output.
 from __future__ import annotations
 
 import re
+from pathlib import Path
+
+
+def gguf_stem(path) -> str:
+    """The file name alone, with a trailing `.gguf` (any case) and a shard suffix `-<digits>-of-<digits>` removed."""
+    name = re.sub(r"\.gguf$", "", Path(path).name, flags=re.IGNORECASE)
+    return re.sub(r"-\d+-of-\d+$", "", name, flags=re.IGNORECASE)
 
 
 class Arch:

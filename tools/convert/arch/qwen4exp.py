@@ -1,11 +1,11 @@
-"""Flash-Next (and any architecture without its own entry)."""
+"""The `qwen4exp` architecture: Flash-Next, and the Qwen4 releases that share it at their own widths."""
 from __future__ import annotations
 
 import dataclasses
 import re
 from pathlib import Path
 
-from . import Arch, register
+from . import Arch, gguf_stem, register
 
 LICENSE_TEXT = (Path(__file__).resolve().parent.parent / "qwen-community-license-1.0.txt").read_text(encoding="utf-8")
 
@@ -32,6 +32,10 @@ FORM = {
 # PLE key encodings the engine reads natively; other quantized keys need --compat-bf16
 NATIVE_PLE_KEY = {"Q2_0", "Q8_0"}
 
+# Qwen's own LICENSE file for Qwen/Qwen4-35B-A3B: Apache-2.0, not the community licence
+APACHE_TEXT = (Path(__file__).resolve().parent.parent / "qwen4-apache-2.0.txt").read_text(encoding="utf-8")
+QWEN4_35B_WIDTH = 2048   # embedding_length of Qwen4-35B-A3B, the Apache-2.0 model of this architecture
+
 
 class Qwen4Exp(Arch):
     name = "qwen4exp"
@@ -41,19 +45,29 @@ class Qwen4Exp(Arch):
     sampling_kv = {"general.sampling.temp": 1.0, "general.sampling.top_p": 0.95, "general.sampling.top_k": 20}
 
     def native(self, name, type_name):
-        return self.form_of(name) is None or (name == "blk.1.ple_key.weight" and type_name in NATIVE_PLE_KEY)
+        # any layer's PLE key, not just blk.1: another model of this architecture puts the table where its own
+        # config says, and every other layer's key then read as a conversion no flag had been asked for
+        return self.form_of(name) is None or (re.fullmatch(r"blk\.\d+\.ple_key\.weight", name) is not None
+                                              and type_name in NATIVE_PLE_KEY)
 
     def license(self, kv):
-        """The model's license, with its full text (the license requires it in every copy)."""
-        lic = {"name": "Qwen Community License 1.0", "text": LICENSE_TEXT}
+        """The model's license, with its full text (the license requires it in every copy).
+
+        This architecture carries two models under two licenses: Flash-Next under the Qwen Community License, and
+        Qwen4-35B-A3B under Apache-2.0. A checkpoint that declares nothing is told apart by its width."""
+        declared = str(kv.get("general.license", "")).lower()
+        if declared == "apache-2.0" or (not declared and kv.get("qwen4exp.embedding_length") == QWEN4_35B_WIDTH):
+            lic = {"name": "Apache License 2.0", "text": APACHE_TEXT}
+        else:
+            lic = {"name": "Qwen Community License 1.0", "text": LICENSE_TEXT}
         if kv.get("general.quantized_by"):
             lic["quantized_by"] = kv["general.quantized_by"]
         return lic
 
     def default_name(self, first_gguf, kv, sections_from=False):
-        if sections_from:
-            return "Qwen3.8-Flash-Next " + Path(first_gguf).name.split("Next-")[-1].split("-0000")[0]
-        return "Qwen3.8-Flash-Next IQ3_XXS"
+        tag = re.search(r"flash-next[-.](.+)$", gguf_stem(first_gguf), re.I)
+        # the quant comes from the file name; without a tag the name carries none rather than a guessed one
+        return f"Qwen3.8-Flash-Next {tag.group(1)}" if tag else "Qwen3.8-Flash-Next"
 
     def split_source(self, model, kv):
         """Split the weights llama.cpp's converter stores merged, in place, into the names the engine reads.
