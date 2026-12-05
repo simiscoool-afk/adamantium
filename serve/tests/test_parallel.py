@@ -71,6 +71,13 @@ lp_top = {}          # slot (None: solo) -> the request's logprobs=K
 def lp_fields(t, k):
     return f"{t} -0.25" + "".join(f" {t if i == 0 else 32 + i}:{-0.25 - 2 * i}" for i in range(k))
 stopped = set()      # BSTOPped slots: they end "cancel"
+stats_on = False     # the server asked for the console with STATS
+
+
+def xslot(b):        # the console's line for a slot at a request's end: what the engine writes once it is asked
+    if stats_on:
+        print(f"XSLOT {b if b is not None else 0} 1 2 1 2 0 0 1/2", flush=True)
+
 def window():        # one batch window: every active slot one token
     if fail and len(active) >= 2:     # as the engine: the reason on stdout, then exit code 1
         print("ERR verify batch: layer 34 never rang (graph finished)", flush=True)
@@ -95,6 +102,7 @@ def window():        # one batch window: every active slot one token
             if "--draft-counts" in args:      # as the engine: the slot's own windows (not the admission's token)
                 counts = f" {produced - 1} {2 * (produced - 1)}"
             print(f"BDONE {b} {produced} {fin} 1.0{counts}", flush=True)
+            xslot(b)
             del active[b]
         else:
             active[b] = [left, max_new, produced]
@@ -108,6 +116,12 @@ while True:
         break
     if line.startswith("BYIELD "):
         continue                              # too late: the read it was for has ended
+    if line == "STATS":
+        stats_on = True                       # the console from here: its line ends each request
+        continue
+    if line == "STATS":
+        stats_on = True                       # the console from here; nothing has moved yet, so nothing is written
+        continue
     if line.startswith("BSTOP "):
         b = int(line.split()[1])
         if b in active:
@@ -167,6 +181,7 @@ while True:
                 log.write(f"YIELD {given[0]} {given[1]}\n"); log.flush()
             print(f"YIELDED {given[0]} {given[1]}", flush=True)
             print(f"DONE 0 {len(ids)} 5.0 0.0 cancel 0 0 0", flush=True)
+            xslot(bslot)
             if bslot is not None:
                 print(f"BADM {slot} 0", flush=True)
             continue
@@ -186,6 +201,7 @@ while True:
         pm = (0.4 if any(mine_ids[:len(h)] == h for h in seen) else 500.0) if pms else 5.0
         seen.append(mine_ids)
         print(f"DONE {out} {len(ids)} {pm} {out * STEP * 1000:.1f} {fin} {dc} {reused}", flush=True)
+        xslot(bslot)
         if s0:
             sstore[0 if slot is None else slot] = [int(x) for x in ids] + toks[:-1]
         if keep:

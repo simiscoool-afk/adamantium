@@ -17,7 +17,8 @@ Protocol (one line each):
     `BSTOP <slot>`; `BYIELD <slot>` makes a long prompt read give way (answered by `YIELDED <slot> <n>`).
   * solo in a slot (INFO solo_any_slot=1): `SGEN <slot> <max_new> [k=v ...] <ids>` (SGENI with embeddings) is a GEN on
     that slot's own state, answered like a GEN.
-  * `VRAM [mib]` -> `VRAM k=v ...`; `QUIT` ends the engine.
+  * `VRAM [mib]` -> `VRAM k=v ...`; `STATS` asks for the engine's console, whose `XSLOT` lines then come per slot
+    (console.py) and are the server's, never a reply; `QUIT` ends the engine.
   * `ENC <image> <out> [<image> <out> ...]` (--vision): one `ENC OK <n> <nx> <ny> <ms>` per image, or `ENC ERR`;
     `ENCV <video> <out> [k=v ...]`: one `ENC OK <groups> <nx> <ny> <ms> <time,...>`, or `ENC ERR`. At start a
     `VIDEO on|off ...` line says whether the encoder reads video.
@@ -402,6 +403,21 @@ class ProcessEngine:
         self.wlock = threading.Lock()                   # serializes stdin writes
         self.pump = threading.Thread(target=self._pump, daemon=True)
         self.pump.start()
+        # The console, asked for as this process becomes usable: the page draws acceptance by draft position and the
+        # expert split from its XSLOT lines, and a tally opened before the first request counts whole requests rather
+        # than tails of them. The pump above owns those lines, so they reach neither a reply nor the engine log
+        # (console.py). STATS is a command of the engine protocol (src/program/serve/README.md), not a probe: an
+        # engine that has no console takes any line it does not know as a request, so this ask belongs with the
+        # engine that answers it.
+        #
+        # Best-effort, because the ask is not the thing that can be wrong here. An engine that ends between READY and
+        # this write leaves a broken pipe, and the error every other path reports for that is EngineDied - which
+        # restart() does not retry (it retries EngineStartError), so failing here would skip a retry the engine had
+        # coming to it. The death is told by the pump and by the next request, as it always was.
+        try:
+            self._send("STATS")
+        except EngineDied:
+            pass
 
     def _note_load(self, status: dict) -> None:
         """The narrator read new lines from the engine's log: the load is working, not wedged. During a start that
