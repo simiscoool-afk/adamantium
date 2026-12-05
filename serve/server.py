@@ -41,7 +41,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
                             lan_addresses, origins_of)
 from serve.router import Router  # noqa: E402
 from serve.service import Service  # noqa: E402
-from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
+from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, start_tail, stop_tail  # noqa: E402
 from serve.util.threads import leave  # noqa: E402
 from serve.util.console import LEGEND, tagged  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
@@ -59,6 +59,19 @@ LOAD_END_S = 10.0
 # A stop that was forced - a second Ctrl+C, which already printed that nothing is waited for - does not start
 # waiting now. It takes the moment a thread that is on its way out would need.
 FORCED_LOAD_END_S = 0.5
+
+
+def stop_tails(services, stop=stop_tail) -> int:
+    """End every engine-log tail the services own; -> how many are still running.
+
+    The tails go last in a stop because they read what each engine wrote as it closed - the file is written by the
+    engine, and the tailer is the only thing that copies it into the buffer `/api/logs` reads. Each wait is capped by
+    `stop_tail`, so a tailer that ignores its flag is reported rather than waited on: it must not hold up a stop."""
+    stuck = 0
+    for s in services:
+        if s.log_tail and not stop(*s.log_tail):
+            stuck += 1
+    return stuck
 
 
 def load_end_wait(drained: int) -> float:
@@ -238,6 +251,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
         pre = json.loads(files["tokenizer.json"].decode("utf-8")).get("pre", "qwen35") if "tokenizer.json" in files else "qwen35"
         tok = ST.Tokenizer(tokens, merges, types, pre=pre)
     has_grammar = False
+    log_tail = None                    # --mock_engine never follows a log; the Service carries it either way
     if not a.mock_engine:
         vision = None
         env = child_env(cfg)
@@ -259,7 +273,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
         if a.lazy and not multi:
             print(tagged("model", "unloaded, the first request loads it"), flush=True)
         if cfg.get("log"):                              # follow the engine's log file
-            threading.Thread(target=tail_file, args=(logs, cfg["log"], "eng"), daemon=True).start()
+            log_tail = start_tail(logs, cfg["log"])     # the pair, so shutdown() can end it rather than abandon it
         else:
             ProcessEngine.stderr_sink = lambda line: logs.add("eng", line)
         has_grammar = known is not None and "--grammar" in known
@@ -291,6 +305,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   sampling_defaults=sampling_defaults, fit_max_tokens=a.fit_max_tokens, grammar=a.grammar,
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect, video_max_tokens=a.video_max_tokens)
     svc.logs = logs
+    svc.log_tail = log_tail          # the pair shutdown() uses to end the tailer, or None
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0
@@ -500,6 +515,10 @@ def main() -> int:
         # exiting. Its engine is gone by now, so this wait is short; a stop that was forced waits less still.
         if not router.join_worker(load_end_wait(left)):
             print(tagged("warning", "a load is still running; its lines may follow this one"), flush=True)
+        stuck = stop_tails(services)              # last, and each wait capped: see stop_tails
+        if stuck:
+            print(tagged("warning", f"{stuck} log tail{'s are' if stuck > 1 else ' is'} still running"),
+                  flush=True)
 
     def announcer(s: Service, m):
         first_load, said_video = [True], [False]

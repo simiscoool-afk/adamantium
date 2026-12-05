@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from serve.util.logbuf import CAPACITY, MAX_LINE, ColorStream, LogBuffer, TeeStream, tail_file
+from serve.util.logbuf import CAPACITY, MAX_LINE, ColorStream, LogBuffer, TeeStream, start_tail, stop_tail, tail_file
 from serve.util.loglevel import LevelReader, engine_line
 
 
@@ -232,6 +232,33 @@ class Tail(unittest.TestCase):
             self.assertFalse(th.is_alive(), "the tail ignored its stop flag")
             self.assertIn("basalt: ended, 3 conversations flushed", [x["msg"] for x in b.since(0)[0]],
                           "the tail stopped before delivering a line the file already held")
+
+    def test_start_tail_and_stop_tail_end_the_thread(self):
+        """The pair the server uses: a tailer it can end, named for what it is, and losing nothing on the way out."""
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "engine.log"
+            log.write_text("", encoding="utf-8")
+            b = LogBuffer()
+            stop, th = start_tail(b, str(log), poll_s=0.02)
+            self.assertEqual(th.name, "log-tail", "a thread that survives an exit should say which one it is")
+            time.sleep(0.1)                       # it takes its starting position on entry; write only after that
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("basalt: ended cleanly\n")
+            self.assertTrue(stop_tail(stop, th, timeout=2.0), "the tailer outlived its stop")
+            self.assertIn("basalt: ended cleanly", [x["msg"] for x in b.since(0)[0]],
+                          "stopping the tail dropped the engine's last line")
+
+    def test_stop_tail_reports_a_tailer_that_does_not_end(self):
+        """The return value is what keeps the stop honest: it waits briefly and then says so, rather than hanging on a
+        thread that ignores its flag. The wait being capped is the whole reason the stop can call it at all."""
+        class Stubborn:
+            def join(self, timeout=None):
+                pass
+
+            def is_alive(self):
+                return True
+
+        self.assertFalse(stop_tail(threading.Event(), Stubborn(), timeout=0.1))
 
 
 class Tty(io.StringIO):
