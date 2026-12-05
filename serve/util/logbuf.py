@@ -144,15 +144,24 @@ class ColorStream:
         return getattr(self._stream, name)
 
 
-def tail_file(buffer: LogBuffer, path: str, src: str = "eng", poll_s: float = 0.25) -> None:
+def tail_file(buffer: LogBuffer, path: str, src: str = "eng", poll_s: float = 0.25,
+              stop: threading.Event | None = None) -> None:
     """Follow a file from its end, adding complete lines to the buffer; waits for a missing file and rereads a
-    shrunk one from the start."""
+    shrunk one from the start.
+
+    `stop`, when given, ends the tail: the event's own wait replaces the sleep, so a stop is noticed at once instead
+    of up to `poll_s` later, and the file is drained once more on the way out so a line written just before the stop
+    is logged rather than lost with the thread. With no flag the loop runs until its process ends, which is what the
+    server does today: its two engine-log threads are daemons that nobody owns."""
     try:
         pos = os.path.getsize(path)
     except OSError:
         pos = 0
     partial = b""
-    while True:
+
+    def drain() -> bool:
+        """One read pass; -> whether it read anything, which is what decides whether to wait."""
+        nonlocal pos, partial
         try:
             size = os.path.getsize(path)
             if size < pos:
@@ -165,7 +174,17 @@ def tail_file(buffer: LogBuffer, path: str, src: str = "eng", poll_s: float = 0.
                 *done, partial = (partial + data).split(b"\n")
                 for line in done:
                     buffer.add(src, line.decode("utf-8", "replace"))
-                continue
+                return True
         except OSError:
             pass
-        time.sleep(poll_s)
+        return False
+
+    while stop is None or not stop.is_set():
+        while drain():                # a busy engine: keep reading rather than polling at an interval
+            pass
+        if stop is None:
+            time.sleep(poll_s)
+        elif stop.wait(poll_s):
+            break
+    while drain():                    # the last pass: what arrived before the stop is still delivered
+        pass
