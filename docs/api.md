@@ -218,3 +218,8 @@ A stop that lands while replies are running lets them finish, up to 30 s, and re
 begins. A second `SIGTERM` or Ctrl+C ends that wait at once. A client therefore sees one of two things: its own
 reply, or a 503 for a request that had not started yet. Something that polls for the process to exit after
 signalling it should expect up to that window — the conversation it holds is written to disk inside it.
+
+A weights load that is in progress is not waited out: its engine is closed with the rest, and the thread running it
+gets 10 s to notice and say its piece — a second Ctrl+C ends that wait too. That keeps the stop's own line the last thing the server prints; a load the
+stop ended is logged as `its load ended with the server`, not as a model that failed to load, though the requests
+that were waiting on it still get their 503.

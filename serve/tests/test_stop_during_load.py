@@ -121,10 +121,20 @@ class StopDuringLoad(unittest.TestCase):
         out = self.proc.communicate(timeout=120)[0]
         return pid, out
 
+    def assert_stopped_is_the_last_word(self, out: str) -> None:
+        """The stop's own line is the server's last output.
+
+        A load the closers ended is on the router's thread, so it can still be printing when the main thread finishes:
+        one of its lines after "[server] stopped" reports a model that did not load in the log of a clean stop, and it
+        is a thread caught inside `print()` by an interpreter that is finalising - `Fatal Python error:
+        _enter_buffered_busy`, abort, exit -6, which is what main's run of this test looked like."""
+        self.assertEqual(out.rstrip().splitlines()[-1], "[server] stopped", out[-300:])
+
     def test_sigterm_during_the_load_is_a_clean_stop(self):
         pid, out = self._stop(signal.SIGTERM)
         self.assertEqual(self.proc.returncode, 0, out[-500:])
         self.assertIn("stopped", out)                # the orderly path ran, not the default kill
+        self.assert_stopped_is_the_last_word(out)
         self.assert_engine_gone(pid)
 
     @unittest.skipUnless(hasattr(signal, "SIGHUP"), "no SIGHUP on this platform")
@@ -132,6 +142,7 @@ class StopDuringLoad(unittest.TestCase):
         pid, out = self._stop(signal.SIGHUP)
         self.assertEqual(self.proc.returncode, 0, out[-500:])
         self.assertIn("stopped", out)
+        self.assert_stopped_is_the_last_word(out)
         self.assert_engine_gone(pid)
 
 
