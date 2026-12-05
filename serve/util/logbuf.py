@@ -1,4 +1,4 @@
-"""Recent server and engine output for GET /api/logs: LogBuffer, TeeStream and tail_file."""
+"""Recent server and engine output for GET /api/logs: LogBuffer, TeeStream, and tail_file with its start/stop pair."""
 from __future__ import annotations
 
 import collections
@@ -188,3 +188,30 @@ def tail_file(buffer: LogBuffer, path: str, src: str = "eng", poll_s: float = 0.
             break
     while drain():                    # the last pass: what arrived before the stop is still delivered
         pass
+
+
+def start_tail(buffer: LogBuffer, path: str, src: str = "eng",
+               poll_s: float = 0.25) -> tuple[threading.Event, threading.Thread]:
+    """Run `tail_file` on a daemon thread the caller can actually end; -> (the stop flag, the thread).
+
+    The thread is named: an exit that leaves tailers behind should say `log-tail` in a thread listing rather than
+    `Thread-1`, which is how these two were first noticed on 2026-12-04."""
+    stop = threading.Event()
+    th = threading.Thread(target=tail_file, args=(buffer, path, src, poll_s), kwargs={"stop": stop},
+                          daemon=True, name="log-tail")
+    th.start()
+    return stop, th
+
+
+def stop_tail(stop: threading.Event, th, timeout: float = 2.0) -> bool:
+    """Ask the tail to end and wait a moment for it; -> whether it finished.
+
+    Waiting is capped by `timeout` and a second Ctrl+C is absorbed: a log tailer is never a reason for a stop to keep
+    going, and an interrupt raised here would skip the stop's own goodbye line. The thread drains the file on the way
+    out, so the engine's last lines are in the buffer before this returns."""
+    stop.set()
+    try:
+        th.join(timeout)
+    except (KeyboardInterrupt, RuntimeError):      # forced stop, or a thread that never started
+        pass
+    return not th.is_alive()

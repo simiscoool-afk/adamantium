@@ -82,6 +82,8 @@ class Service:
     on_loaded = None                                    # called after each weights load or wake this service ran
     boot_error = None                                   # the start-up load's failure, for the requests queued behind it
     start_tries = None                                  # tries of a load other than the start-up's (None: the engine's)
+    log_tail = None                                     # the engine-log tailer's (stop, thread); set by
+                                                      # server.build_model, ended by shutdown()
 
     def model_entry(self) -> dict:
         """This model's row in /v1/models."""

@@ -5,6 +5,8 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -82,6 +84,79 @@ class Stopping(unittest.TestCase):
         source = (ROOT / "serve/server.py").read_text()
         closers = source[source.index("closers = ["):]
         self.assertLess(closers.index("router.stop"), closers.index("s.engine"))
+
+    def test_the_server_starts_a_tailer_it_can_stop(self):
+        """`build_model` must start the log tail through `start_tail` and hand the pair to the Service: the plain
+        `Thread(target=tail_file, ...).start()` it replaced left the stop flag with nowhere to go, which is the half of
+        #73's parameter that a test on `tail_file` itself cannot see. A source check because the stop path needs a real
+        `main()` run - `run_main` aborts at the port probe, long before `build_model`."""
+        source = (ROOT / "serve/server.py").read_text()
+        body = source[source.index("def build_model("):source.index("def check_models(")]
+        self.assertIn('start_tail(logs, cfg["log"])', body)
+        self.assertIn("svc.log_tail = log_tail", body, "the pair never reaches the Service shutdown() walks")
+        self.assertLess(body.index("start_tail(logs"), body.index("svc.log_tail = log_tail"),
+                        "the Service is handed the tail before it exists")
+
+    def test_stop_tails_ends_every_tail_and_keeps_its_last_lines(self):
+        """The stop path's behaviour, tested rather than inspected: two tailers end, each having delivered the last
+        line its engine wrote."""
+        from serve.server import stop_tails
+        from serve.util.logbuf import LogBuffer, start_tail
+
+        class Held:                       # anything with the one attribute stop_tails reads
+            def __init__(self, tail):
+                self.log_tail = tail
+
+        with tempfile.TemporaryDirectory() as d:
+            files, bufs, tails = [], [], []
+            for n in ("a", "b"):
+                f = Path(d) / f"{n}.log"
+                f.write_text("", encoding="utf-8")
+                files.append(f)
+                bufs.append(LogBuffer())
+                tails.append(start_tail(bufs[-1], str(f), poll_s=0.02))
+            for f, msg in zip(files, ("first engine ended", "second engine ended")):
+                with open(f, "a", encoding="utf-8") as fh:
+                    fh.write(msg + "\n")                      # the line a closing engine leaves in its log
+            stuck = stop_tails([Held(t) for t in tails])
+            self.assertEqual(stuck, 0, "a tailer outlived the stop")
+            self.assertEqual([x["msg"] for x in bufs[0].since(0)[0]], ["first engine ended"])
+            self.assertEqual([x["msg"] for x in bufs[1].since(0)[0]], ["second engine ended"])
+
+    def test_stop_tails_counts_a_tailer_that_will_not_end(self):
+        """The return value is what lets the stop report instead of hang, and a model with no log file must not count
+        as a stuck tail: --mock-engine and the no-log path build no tail at all."""
+        from serve.server import stop_tails
+
+        class Held:
+            def __init__(self, tail):
+                self.log_tail = tail
+
+        said = []
+        def refusing(stop, th, timeout=2.0):
+            said.append(stop)
+            return False
+
+        woke = threading.Event()
+        self.addCleanup(woke.set)
+        busy = threading.Thread(target=woke.wait, daemon=True)
+        busy.start()
+        stop = threading.Event()
+        stuck = stop_tails([Held((stop, busy)), Held(None), Held((stop, busy))], stop=refusing)
+        self.assertEqual(stuck, 2)
+        self.assertEqual(said, [stop, stop], "the service without a tail was asked to stop one, or the pair was not passed through")
+
+    def test_shutdown_stops_the_tails_after_the_closers(self):
+        """Order is the substance and the stop path is a closure inside `main()`, so this one is a source check:
+        the tails must go after the closers, because the engines write their goodbye as they close."""
+        source = (ROOT / "serve/server.py").read_text()
+        body = source[source.index("    def shutdown():"):]
+        cut = body.find("\n    def announcer(")                 # the next nested def is not part of the stop path
+        if cut != -1:
+            body = body[:cut]
+        self.assertIn("stop_tails(services)", body, "shutdown() never stops the log tails")
+        self.assertGreater(body.index("stop_tails(services)"), body.index("for close in filter(None, closers)"),
+                           "the tails are stopped before the engines close, so their last lines are lost")
 
 
 if __name__ == "__main__":
