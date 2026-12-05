@@ -21,8 +21,10 @@ from pathlib import Path
 from unittest import mock
 
 from serve.engine import process
-from serve.engine.errors import EngineStartError
+from serve.engine.errors import EngineDied, EngineStartError
 from serve.engine.process import ProcessEngine
+from serve.service import Service
+from serve.util.text import ByteTokenizer
 
 # Answers nothing and never comes up: it prints one INFO line, holds stdout open and stays alive until it is ended,
 # which is exactly where a stop that lands during a load finds the engine.
@@ -38,6 +40,7 @@ class CloseDuringAStart(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         fake = Path(self.tmp.name) / "fake_engine.py"
+        self.fake = fake                           # a test may replace what it does (see dying_engine)
         fake.write_text(HANGING, encoding="utf-8")
         fake.chmod(0o700)
         self.procs: list[subprocess.Popen] = []
@@ -59,6 +62,171 @@ class CloseDuringAStart(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail("the fake engine never started")
+
+    # An engine that exits by itself before READY. Exit code 1 is not a crash (`engine_crashed` looks for the signals
+    # the system uses), so `restart()` is allowed to try again - which is the behaviour these tests are about.
+    DYING = 'import sys; print("INFO engine=fake", flush=True); sys.exit(1)\n'
+
+    # The same failure, but the child does not die until a gate file appears: the parent decides when the start fails.
+    # Without that handshake the window this test is about - a stop landing while the try is still inside __init__ -
+    # depends on the parent being scheduled before a 60-line python child exits, and under `-n 4` that loses about a
+    # run in four: the load reaches its retry wait, and the load-top check ends it 5 s later instead.
+    DYING_AT_GATE = (
+        "import pathlib, sys, time\n"
+        "print(\"INFO engine=fake\", flush=True)\n"
+        "gate = pathlib.Path({gate!r})\n"
+        "while not gate.exists():\n"
+        "    time.sleep(0.02)\n"
+        "sys.exit(1)\n")
+
+    def dying_engine(self, gate: bool = False) -> list:
+        """Make the recorded fake exit by itself before READY, and hand back the list every spawn is appended to.
+
+        `setUp` already patches `subprocess.Popen` - patches on that attribute are global, because `process.subprocess`
+        *is* the module - so a second patch would wrap the first and run the hanging engine instead. Counting spawns
+        rather than reading messages is the point: the claim is that no engine exists after the stop.
+        """
+        self.gate = Path(self.tmp.name) / "die-now"
+        text = self.DYING_AT_GATE.format(gate=str(self.gate)) if gate else self.DYING
+        self.fake.write_text(text, encoding="utf-8")
+        return self.procs
+
+    @staticmethod
+    def load_and_report(engine: ProcessEngine, box: dict, tries: int = 3) -> None:
+        """The load on the router's thread: what it raised is the thing under test, not how it was reported."""
+        try:
+            engine.restart(tries=tries)
+        except BaseException as e:              # noqa: BLE001 - a load ends in the exception it raises
+            box["error"] = e
+
+    def test_a_stop_under_a_retrying_load_starts_no_second_engine_and_ends_it_now(self):
+        """The gap #68 left, and the reason `RESTART_RETRY_S` (15 s) matters: it is longer than the 10 s a stop waits
+        for a load, so a load between tries is still alive when shutdown() gives up on it. Its next act was
+        `self.__init__(*self.spawn)` - a brand new engine, started after the server printed `stopped`, that nothing
+        will ever close. On a box with one model per card that is a process holding the memory through the next start.
+
+        The stop arrives while the first try is still waiting for a process that is about to exit, so the check on the
+        way into the wait is the one that has to fire - and the load has to end now, not when the wait expires.
+        """
+        procs = self.dying_engine(gate=True)    # the child waits for this test to say "fail now"
+        engine = ProcessEngine("basalt", [], lazy=True)
+        engine.RESTART_RETRY_S = 5.0            # the class value is 15.0: same shape, quicker to observe
+        box: dict = {}
+        t = threading.Thread(target=lambda: self.load_and_report(engine, box), name="router")
+        t.start()
+        self.started(engine)                    # the process exists, so the try is waiting inside __init__
+        svc = Service(engine, ByteTokenizer(), None, model_name="a.basalt")
+        svc.stop()                              # what router.stop() does for every service...
+        first = len(procs)
+        self.gate.touch()                       # ...the start fails now, with the stop already set: the order the
+        engine.close()                          # stop path actually produces
+        t.join(2.0)                             # well before the 5.0 s wait would have ended
+        self.assertFalse(t.is_alive(),
+                         "the load sat out its retry wait instead of ending with the stop: with the real 15 s and a "
+                         "10 s join bound, every such stop prints `a load is still running` and leaves it behind")
+        self.assertEqual(len(procs), first, f"{len(procs) - first} engine(s) started after the stop closed the one it had")
+        self.assertIsInstance(box.get("error"), EngineDied,
+                              f"the load said {box.get('error')!r}: it should end as a stop, not as a model that "
+                              f"failed to load")
+        self.assertIn("the server is stopping", str(box.get("error")))
+
+    def test_a_stop_that_ends_a_live_engine_under_a_retrying_load_says_it_was_the_stop(self):
+        """`setUp`'s hanging fake - it never comes up and never exits by itself - is the shape a real stop produces:
+        `close()` ends a live process and clears `self.proc` on its way out. So the failed try reads a cleared
+        attribute, and the branch that handles #68's None-crash re-raises the start error: a stopping server reporting
+        `the engine exited before it was ready`, which is a story about a model file rather than about the stop. The
+        stop check has to come before that branch, not merely somewhere in the handler.
+        """
+        engine = ProcessEngine("basalt", [], lazy=True)          # the hanging fake: alive, silent, never READY
+        engine.RESTART_RETRY_S = 5.0                    # the class value is 15.0: time compression only
+        box: dict = {}
+        t = threading.Thread(target=lambda: self.load_and_report(engine, box), name="router")
+        t.start()
+        self.started(engine)
+        # After the spawn, and on the instance: `__init__` assigns quit_s, so anything set earlier - on the object or
+        # on the class - is shadowed by the value the spawn wrote. The fake never reads QUIT, so this is the wait
+        # before terminate: 20 s of it would be the whole cost of the test and nothing to do with the fix.
+        engine.quit_s = 0.5
+        first = len(self.procs)
+        Service(engine, ByteTokenizer(), None, model_name="a.basalt").stop()
+        engine.close()                              # ends the live process and clears self.proc, as shutdown() does
+        t.join(5)
+        self.assertFalse(t.is_alive(), "the load never ended after the stop's own close()")
+        self.assertIsInstance(box.get("error"), EngineDied,
+                              f"the load said {box.get('error')!r}: a stop that ends the engine is not a model that "
+                              f"failed to load")
+        self.assertIn("the server is stopping", str(box.get("error")))
+        self.assertEqual(len(self.procs), first, "the stop's own close() was followed by a fresh engine")
+
+    def test_a_stop_arriving_during_the_retry_wait_starts_no_engine(self):
+        """The other half of the window: the failed try is already asleep when the stop comes. Only the check at the top
+        of the next try stands between that sleep and a new engine, so that check is what this test needs to exercise -
+        the stop lands 0.3 s into a 2 s wait, far from either boundary."""
+        procs = self.dying_engine()
+        engine = ProcessEngine("basalt", [], lazy=True)
+        engine.RESTART_RETRY_S = 2.0
+        box: dict = {}
+        t = threading.Thread(target=lambda: self.load_and_report(engine, box), name="router")
+        t.start()
+        deadline = time.time() + 30
+        while not engine.failed_starts and time.time() < deadline:    # the except has run; the wait is next
+            time.sleep(0.02)
+        self.assertTrue(engine.failed_starts, "the load never reached its retry wait")
+        time.sleep(0.3)
+        first = len(procs)
+        Service(engine, ByteTokenizer(), None, model_name="a.basalt").stop()
+        t.join(15)
+        self.assertFalse(t.is_alive(), "the load never ended")
+        self.assertEqual(len(procs), first,
+                         f"{len(procs) - first} engine(s) started after the stop: the next try began from its own top")
+        self.assertIsInstance(box.get("error"), EngineDied, f"the load said {box.get('error')!r}")
+
+    def test_a_stop_that_already_cleared_the_process_still_says_it_was_the_stop(self):
+        """The two branches that can fire on one failure, and why their order is the substance.
+
+        #68's None-guard (`proc is None: raise`) re-raises the *start* error - "the engine exited before it was ready",
+        a story about a model file - while the reason the engine is gone is the stop. Which branch wins is a race
+        between shutdown clearing `self.proc` and the load thread reading it, so this is #68's own deterministic
+        version of that race - clear the attribute, then end the process - with the stop flag set. Without the stop
+        check ahead of that branch, this is the case the operator reads as a broken model.
+        """
+        engine = ProcessEngine("basalt", [], lazy=True)          # the hanging fake: alive, silent, never READY
+        engine.RESTART_RETRY_S = 5.0
+        box: dict = {}
+        t = threading.Thread(target=lambda: self.load_and_report(engine, box), name="router")
+        t.start()
+        self.started(engine)
+        first = len(self.procs)
+        Service(engine, ByteTokenizer(), None, model_name="a.basalt").stop()
+        proc, engine.proc = engine.proc, None               # the state close() is on its way to leaving behind
+        proc.terminate()
+        t.join(10)
+        self.assertFalse(t.is_alive(), "the load never ended")
+        self.assertIsInstance(box.get("error"), EngineDied,
+                              f"the load said {box.get('error')!r}: with the process already cleared, #68's branch "
+                              f"reported a model that failed to load instead of the stop that ended it")
+        self.assertIn("the server is stopping", str(box.get("error")))
+        self.assertEqual(len(self.procs), first, "a new engine followed the stop")
+
+    def test_the_stop_flag_is_one_engines_own_and_survives_its_re_init(self):
+        """Two properties the fix rests on, both easy to lose in a later refactor.
+
+        `Service.stop()` marks the engine its service owns: a class-level switch would leave the next engine in the
+        same process - a test, a reload - already 'stopping'. And `restart()` spawns by re-running `__init__` on the
+        SAME object, so the flag has to survive that call; if `__init__` set it, the very spawn it exists to prevent
+        would clear it for the next retry."""
+        first, second = ProcessEngine("basalt", [], lazy=True), ProcessEngine("basalt", [], lazy=True)
+        Service(first, ByteTokenizer(), None, model_name="a.basalt").stop()
+        self.assertTrue(first.stopping)
+        self.assertFalse(second.stopping, "the stop reached an engine this service does not own")
+
+        procs = self.dying_engine()
+        second.stopping = True
+        try:                                    # exactly what restart() does to spawn, with the flag already set
+            second.__init__(*second.spawn)
+        except EngineStartError:
+            pass                                # the fake exits before READY: the start failing is not the subject
+        self.assertTrue(second.stopping, "__init__ cleared the stop flag, so the next retry would spawn anyway")
 
     def test_a_stop_under_a_start_that_never_reached_ready_is_a_load_error_not_a_none(self):
         engine = ProcessEngine("basalt", [], lazy=True)

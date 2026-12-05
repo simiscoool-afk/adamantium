@@ -535,6 +535,11 @@ class ProcessEngine:
     CRASH_LOOP_MAX = 3
     CRASH_LOOP_S = 600.0
 
+    # Set by Service.stop() when the server begins to shut down: no engine is started after that, not even by a load
+    # that is already sitting between its retry tries. Class attribute, not instance: restart() re-runs __init__ on the
+    # same object to spawn, and a flag set before that has to outlive it.
+    stopping = False
+
     def restart(self, tries: int = 3):
         """Start the engine again after it died; a start that exits before READY is retried."""
         info = dict(self.info)
@@ -553,12 +558,21 @@ class ProcessEngine:
                 err.retry_after = max(1, math.ceil(left))     # the client can wait exactly as long as the guard will
                 raise err
             for i in range(tries):
+                if self.stopping:      # the stop's closers ran or are running: an engine started now outlives the
+                    raise EngineDied("the server is stopping")     # server that began it, holding its memory forever
                 # not alive until READY, so no request sees a half-started engine; __init__ clears `ended`
                 self.ended = True
                 try:
                     self.__init__(*self.spawn)
                     break
                 except EngineStartError as e:
+                    # First, before any of the bookkeeping below: the stop is why this load ended, whatever the process
+                    # did on the way. After `proc = self.proc` it would lose that - a stop's close() clears the
+                    # attribute, and the `proc is None` branch would report the model as failing to load. Before
+                    # `failed_starts.append` it also stops counting a server that is ending as a crash-loop death, and
+                    # it skips the `proc.wait(timeout=60)` a stop has no reason to sit through.
+                    if self.stopping:
+                        raise EngineDied("the server is stopping")
                     self.failed_starts.append(time.monotonic())      # this try is one of the counted deaths
                     proc = self.proc                    # read once: a stop's close() can clear it right here
                     if proc is None:                    # the program could not be started: a retry cannot help
