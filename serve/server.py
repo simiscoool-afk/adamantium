@@ -48,8 +48,10 @@ from serve.util.text import ByteTokenizer  # noqa: E402
 
 
 SWAP_START_TRIES = 2      # a swap's load: a second try for VRAM still being released, not a third for clients to wait on
-# what ends the server the same way Ctrl+C does; SIGHUP has no Windows spelling, so it is added where it exists
-STOP_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
+# What ends the server, all of them the same way: the first begins the stop, the rest only shorten it. Ctrl+C is
+# one of them so that a second press cannot raise in the middle of a stop - that would skip the engine's goodbye.
+# SIGHUP has no Windows spelling, so it is added where it exists.
+STOP_SIGNALS = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
 # What a stop waits for the replies that are running to finish, before the engine is ended. A long answer can
 # outlast it, and a second stop ends the wait: the bound is what keeps `systemctl stop` a stop and not a hang.
 DRAIN_S = 30.0
@@ -470,13 +472,31 @@ def main() -> int:
     # A stop takes Ctrl+C's path (QUIT to the engine) so that nothing orphans it, and the handlers go in before the
     # first load is asked for: one that lands while weights are being read would otherwise die where it stands and
     # leave the engine running with the cards. SIGHUP is the same stop - a dropped terminal ends the server too.
+    stopping = threading.Event()        # a stop has been asked for; the wait loop's own exit condition
+    forced = threading.Event()          # asked for twice: the stop waits for less, but it still finishes
+    claim = threading.Lock()            # first signal wins, atomically; `is_set()` then `set()` can let both pass
+
+    def begin_the_stop(force: bool) -> bool:
+        """-> True if this request began the stop, False if it only shortens one already running."""
+        if claim.acquire(blocking=False):       # atomic: two signals arriving together cannot both raise
+            stopping.set()
+            return True
+        if force:
+            forced.set()                        # the operator wants the waits cut, not the stop abandoned
+        return False
+
     def on_stop(signum, frame):
-        for s in STOP_SIGNALS:
-            try:
-                signal.signal(s, signal.SIG_IGN)      # one stop: a later one must not cut the engine's QUIT short
-            except (ValueError, OSError, AttributeError):
-                pass
-        raise KeyboardInterrupt
+        """One press begins the stop; every later one only shortens it.
+
+        Only the first may raise. A `KeyboardInterrupt` from the second lands wherever the stop happens to be
+        at that microsecond, and the block running the stop is not guarded against it: the exception escapes
+        `main()`, `shutdown()` is abandoned half through, and the engine never gets the goodbye that a stop
+        exists to send. Nothing here sets a disposition to `SIG_IGN` either - asking for that while the same
+        signal is being delivered raises `OSError`, and an exception escaping a handler prints
+        `Exception ignored while calling signal handler` across an otherwise clean stop.
+        """
+        if begin_the_stop(force=True):
+            raise KeyboardInterrupt
     for s in STOP_SIGNALS:
         try:
             signal.signal(s, on_stop)
@@ -490,7 +510,7 @@ def main() -> int:
         its engine is one of the closers, so it only ends after them."""
         router.begin_drain()                       # nothing new starts, and what is queued is told so
         try:
-            left = router.wait_for_drain(DRAIN_S)
+            left = router.wait_for_drain(DRAIN_S, abort=forced)
         except KeyboardInterrupt:                  # second stop: nothing is waited for
             left = -1
         if left < 0:
@@ -513,12 +533,21 @@ def main() -> int:
         # "[server] stopped" - a model that "did not load" in the log of a clean stop - and the thread can be
         # killed inside the print by an interpreter that is finalising, which aborts the process instead of
         # exiting. Its engine is gone by now, so this wait is short; a stop that was forced waits less still.
-        if not router.join_worker(load_end_wait(left)):
+        if not router.join_worker(load_end_wait(left), abort=forced):
             print(tagged("warning", "a load is still running; its lines may follow this one"), flush=True)
         stuck = stop_tails(services)              # last, and each wait capped: see stop_tails
         if stuck:
             print(tagged("warning", f"{stuck} log tail{'s are' if stuck > 1 else ' is'} still running"),
                   flush=True)
+        # Nothing may kill the process on its way out. Every handler has returned by now, so the dispositions can
+        # be set from ordinary code - and the interpreter leaves `SIG_IGN` alone while it finalises, which it does
+        # not leave a Python handler alone for: it restores the default one, and a Ctrl+C that arrives during the
+        # finalising then ends the process by signal after the stop had already printed its own goodbye.
+        for s in STOP_SIGNALS:
+            try:
+                signal.signal(s, signal.SIG_IGN)
+            except (ValueError, OSError, AttributeError):
+                pass                              # one being delivered right now: it found the claim taken already
 
     def announcer(s: Service, m):
         first_load, said_video = [True], [False]
@@ -577,13 +606,16 @@ def main() -> int:
                             now=bool(a.mock_engine or a.lazy))
         while True:
             time.sleep(1)                               # a timed wait keeps Ctrl+C deliverable
+            if stopping.is_set():                       # a press a load path swallowed with `except
+                raise KeyboardInterrupt                 # BaseException`: the stop still has to reach its block
             if svc.boot_error is not None:              # the start-up load failed: requests waiting on it get the error
                 time.sleep(2)
                 rc = 1
+                begin_the_stop(force=False)             # this is the stop's first request, not a signal's
                 raise KeyboardInterrupt
     except KeyboardInterrupt:
         if not rc:
-            print("[server] stopping (Ctrl+C again to force)", flush=True)
+            print("[server] stopping", flush=True)
         shutdown()
         print("[server] stopped", flush=True)
     return rc
