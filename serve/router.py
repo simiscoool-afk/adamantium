@@ -171,12 +171,19 @@ class Router:
             self.queue.clear()
             self.cv.notify_all()
 
-    def wait_for_drain(self, seconds: float) -> int:
-        """Let the replies that are running finish, up to `seconds`. -> how many were still running after."""
+    def wait_for_drain(self, seconds: float, abort=None) -> int:
+        """Let the replies that are running finish, up to `seconds`. -> how many were still running after.
+
+        `abort` is the stop's `forced` flag: -> -1 the moment it is set, which is what tells the caller the wait
+        was cut short. It is read here rather than raised into this loop because a second press must be able to
+        shorten the stop without any chance of abandoning it.
+        """
         deadline = time.monotonic() + seconds
         with self.cv:
             while self.running and time.monotonic() < deadline:
-                self.cv.wait(min(0.5, max(0.0, deadline - time.monotonic())))
+                self.cv.wait(min(0.05 if abort is not None else 0.5, max(0.0, deadline - time.monotonic())))
+                if abort is not None and abort.is_set():
+                    return -1
             return self.running
 
     def stop(self) -> None:
@@ -193,7 +200,7 @@ class Router:
                     self._evict(svc, "the server is stopping")
         self.stop_telemetry()
 
-    def join_worker(self, seconds: float) -> bool:
+    def join_worker(self, seconds: float, abort=None) -> bool:
         """Wait up to `seconds` for a swap that is in progress; -> whether that thread is finished.
 
         `stopping` only keeps the worker from taking the *next* turn: a load it is already inside keeps running while
@@ -204,18 +211,25 @@ class Router:
 
         The wait cannot deadlock: the caller holds nothing the worker needs. The queue's condition is released before
         a swap begins, and what a swap holds is the model's fifo - wanted only by another load or request, and a stop
-        starts no new one. It can be interrupted, and that is handled here rather than above: `on_stop` ignores a
-        second SIGTERM, but Ctrl+C is SIGINT and still raises, and a signal landing inside this wait must end the
-        wait, not the process - dying here would skip "[server] stopped" and the engine's goodbye, which is the whole
-        failure this path exists to prevent.
+        starts no new one. `abort` is the stop's `forced` flag, polled rather than raised into the join: the second
+        press cuts this wait too, and must not be able to end the process on its way through - the engine's goodbye
+        is one of the steps that would then be skipped.
         """
         worker = self.worker
+        if worker is None:
+            return True
         try:
-            if worker is not None:
+            if abort is None:
                 worker.join(seconds)
+            else:
+                deadline = time.monotonic() + seconds
+                while worker.is_alive() and time.monotonic() < deadline:
+                    if abort.is_set():
+                        return True     # forced: stop waiting, and do not warn about the load we chose not to wait for
+                    time.sleep(0.05)
         except KeyboardInterrupt:
-            return True             # forced twice over: stop waiting, and there is nothing left to warn about
-        return worker is None or not worker.is_alive()
+            return True             # an interrupt already on its way: stop waiting, there is nothing left to warn about
+        return not worker.is_alive()
 
     def vram(self, reserve_mib):
         """POST /v1/vram: the reserve is the machine's, so a model loaded later applies it too."""

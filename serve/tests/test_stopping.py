@@ -80,6 +80,60 @@ class Stopping(unittest.TestCase):
         self.assertIn("[server] stopped", out)
         self.assertNotIn("Traceback", out)
 
+    def stop_under_ctrl_c(self, first, repeats: int = 25) -> tuple[int, str]:
+        """Start the mock server, ask for a stop with `first`, then press Ctrl+C `repeats` times while it works.
+
+        A reply or a load is not needed: the burst starts the instant the stop is asked for, so it covers
+        whatever the stop does first, and 25 signals every 2 ms outlast a stop that takes milliseconds.
+        """
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, "-m", "serve.server", "--mock-engine", "--port", str(port)], cwd=ROOT,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            for line in p.stdout:
+                if "[server] ready" in line:
+                    break
+            time.sleep(1)                               # the handler goes in just after this line
+            p.send_signal(first)
+            for _ in range(repeats):                    # the operator, invited to force it, presses again
+                try:
+                    p.send_signal(signal.SIGINT)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.002)
+            out, _ = p.communicate(timeout=30)
+        finally:
+            p.kill()
+        return p.returncode, out
+
+    @unittest.skipIf(os.name == "nt", "signals between processes")
+    def test_a_ctrl_c_during_a_stop_does_not_abandon_it(self):
+        """A stop already begun has to finish, whatever arrives while it runs.
+
+        Ctrl+C is not in the signals the first handler ignores, so it reaches the stop as a second
+        `KeyboardInterrupt` - and one raised inside the `except KeyboardInterrupt:` block that runs the stop is
+        not caught there. It escapes `main()`, so `shutdown()` never runs: no goodbye to the engine, which is
+        what the stop exists to send, and the process leaves by the signal (-2) instead of 0.
+        """
+        rc, out = self.stop_under_ctrl_c(signal.SIGTERM)
+        self.assertEqual(rc, 0, out[-500:])
+        self.assertIn("[server] stopped", out, "the stop was abandoned, so the engine never got its goodbye")
+        self.assertNotIn("Traceback", out)
+
+    @unittest.skipIf(os.name == "nt", "signals between processes")
+    def test_repeated_ctrl_c_leaves_the_way_the_stop_asked(self):
+        """The same, entered by Ctrl+C rather than a service stop.
+
+        The first press has the interpreter's own disposition, so nothing has ignored anything when it raises -
+        the second press therefore lands in a stop with every stop signal still armed.
+        """
+        rc, out = self.stop_under_ctrl_c(signal.SIGINT)
+        self.assertEqual(rc, 0, out[-500:])
+        self.assertIn("[server] stopped", out)
+        self.assertNotIn("Traceback", out)
+
     def test_shutdown_stops_the_service_first(self):
         source = (ROOT / "serve/server.py").read_text()
         closers = source[source.index("closers = ["):]
