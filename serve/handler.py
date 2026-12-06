@@ -48,6 +48,27 @@ STREAM_WRITE_TIMEOUT_S = 60.0               # a stream write stuck with no progr
                                             # stopped reading; the request is cancelled (0: wait forever)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
 CAPABILITIES = ["answer_now", "logprobs", "documents"]
+
+# Which verb each route answers. `http.server` dispatches on the method name, so do_GET and do_POST each fall through
+# to their own "I don't know this path" - and a client with the right URL and the wrong verb was told about something
+# else. GET on a POST-only route read as a typo'd address; POST on a read-only route reached the completion parser and
+# was told "model is required", a field that route does not read. RFC 9110 has the answer: 405, plus Allow.
+#
+# Exact routes only, and the monitor pair is left out on purpose: /api/monitor and /api-monitor exist only with
+# --api-monitor, and a 405 there would claim a route this server does not have. The asset prefixes are handled where a
+# POST is refused, since they are served by prefix rather than by name.
+POST_ONLY_PATHS = frozenset({
+    "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/v1/answer_now",
+    "/v1/load", "/v1/unload", "/v1/vram", "/models/load", "/models/unload", "/load", "/unload",
+    "/tokenize", "/detokenize", "/api/pricing", "/api/totals-reset",
+})
+GET_ONLY_PATHS = frozenset({
+    "", "/health", "/api/health", "/metrics", "/props", "/slots", "/status", "/v1/status",
+    #          ^ the console page: request_path() strips the trailing slash, so "/" arrives as ""
+    "/v1/models", "/models", "/api/logs", "/api/logs/stream", "/api/state/stream",
+})
+# The console's own files: served by GET under these prefixes, so a POST to one is the same method mistake.
+GET_ONLY_PREFIXES = ("/fonts/", "/web/")
 TURN_POLL_S = 0.5                           # how soon a request waiting for its turn notices its client left
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
@@ -302,7 +323,7 @@ def make_handler(target: Service | Router):
         # The error `type` an answer means when it names none; both dialects use these names for these statuses.
         STATUS_TYPE = {400: "invalid_request_error", 401: "authentication_error", 403: "permission_denied_error",
                        404: "not_found_error", 409: "invalid_request_error", 413: "request_too_large",
-                       415: "invalid_request_error"}
+                       405: "invalid_request_error", 415: "invalid_request_error"}
 
         def _envelope(self, code: int, obj: dict) -> dict:
             """An error answer in the envelope its own API documents.
@@ -310,7 +331,7 @@ def make_handler(target: Service | Router):
             Anthropic's wraps the object in `{"type": "error", ...}` — `_stream_error` has always sent that shape on a
             stream, so a client that reads both got two different bodies for the same failure — and its error object
             carries `param` and `code` beside `type` and `message`, which OpenAI's chat error object documents too.
-            A name-less answer (the 404s, the 415) gets the type its status means. Fields are only ever added: a body
+            A name-less answer (the 404s, the 405s, the 415) gets the type its status means. Fields are only ever added: a body
             that already carries its envelope, or names its own type, comes back untouched."""
             err = obj.get("error")
             if "type" in obj or not isinstance(err, dict) or "message" not in err:
@@ -320,7 +341,7 @@ def make_handler(target: Service | Router):
             shaped = {"error": filled}
             return {"type": "error", **shaped} if request_path(self.path).startswith("/v1/messages") else shaped
 
-        def _json(self, code, obj, retry_after=None):
+        def _json(self, code, obj, retry_after=None, allow=None):
             if code >= 400:
                 obj = self._envelope(code, obj)                   # the same envelope whether or not the stream started
             if getattr(self, "svc", None) is not None:
@@ -333,9 +354,28 @@ def make_handler(target: Service | Router):
             self._cors()
             if retry_after:                        # only for an answer that means the same request later
                 self.send_header("Retry-After", str(int(retry_after)))
+            if allow:                              # which verb to use instead, when the answer is a 405
+                self.send_header("Allow", allow)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _method_refusal(self, path, wanted: str) -> None:
+            """405 for a route that exists and does not take this verb.
+
+            `Allow` is the point of the answer rather than decoration for it: the server answers OPTIONS for every path
+            (a browser preflight carries no key and must not be turned away), so an honest list names both verbs. The
+            message repeats the path the client sent and the method that works, because a log line that only says
+            "not allowed" sends the reader to the wrong file.
+
+            Upstream answers the GET half the same way (`28f09695`, #1220).
+            """
+            other = "GET" if wanted == "POST" else "POST"
+            # request_path strips the trailing slash, so the console page's route is the empty string; a message that
+            # began with a space would be no use to whoever reads it in a log.
+            shown = path or "/"
+            self._json(405, {"error": {"message": f"{shown} answers a {wanted}, not a {other}"}},
+                       allow=f"{wanted}, OPTIONS")
 
         def _died(self, e) -> str:
             """An engine error's message; the restart hint applies while the server runs."""
@@ -484,6 +524,8 @@ def make_handler(target: Service | Router):
             elif path == "/v1/status":
                 if self._authorized():
                     self._json(200, {**router.shown().v1_status(), "models": router.models(), "swap": router.swap_status()})
+            elif path in POST_ONLY_PATHS:
+                self._method_refusal(path, "POST")        # a probe of the endpoint, not a missing path
             else:
                 self._json(404, {"error": {"message": "not found"}})
 
@@ -496,6 +538,11 @@ def make_handler(target: Service | Router):
             if (path.startswith("/v1/") or
                     path in ("/models/load", "/models/unload", "/tokenize", "/detokenize")) and self._foreign_page():
                 return
+            # A read-only route: refused here, before the body is parsed, because past this point every fall-through
+            # speaks about completions - a POST to /metrics was answered "model is required". The guards above stay
+            # first: a key or a foreign page is the more important answer, and order is unchanged for them.
+            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES):
+                return self._method_refusal(path, "GET")
             if path in ("/unload", "/load", "/api/monitor/clear", "/api/totals-reset") and not self._control_body():
                 return
             # own page and JSON only: a form POST from any site must not control the model

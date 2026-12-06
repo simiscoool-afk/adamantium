@@ -36,11 +36,16 @@ the request comes from the server's own address, so a page loaded across the net
 | 401 | missing or wrong key | none | no — the key is the problem |
 | 403 | a `Host` or `Origin` the server will not answer, or a control sent from somewhere other than the server's own page | none | no |
 | 404 | no such path, or a model this server does not serve | none | no |
+| 405 | the path is a route, but not one this method answers — `Allow` names the verb it does take | none | no — send it with the method `Allow` gives |
 | 409 | a model load or unload refused because requests are active or queued | 2 s | yes, once requests drain |
 | 413 | a body over `--max-payload-mib`, or over 64 KiB for a control request | none | no |
 | 415 | the body is not `application/json` | none | no |
 | 503 | the server could not answer this one | see below | usually yes |
 | 500 | the engine failed on a request it accepted | none | the next request restarts it |
+
+A 405 means the address is right and the verb is not — `GET /v1/chat/completions`, or `POST /metrics`. The answer names
+the path, names the method that works, and repeats it in `Allow`, so a client can correct the call instead of guessing
+whether the URL was wrong at all.
 
 `Retry-After` arrives only on the refusals that will read the same way if asked again, and its value is how long
 the server expects to be in that state:
