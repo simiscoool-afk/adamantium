@@ -333,7 +333,7 @@ def make_handler(target: Service | Router):
             self._cors()
             if retry_after:                        # only for an answer that means the same request later
                 self.send_header("Retry-After", str(int(retry_after)))
-            if allow:                              # what to use instead; see do_HEAD
+            if allow:                              # which verb to use instead, when the answer is a 405
                 self.send_header("Allow", allow)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
