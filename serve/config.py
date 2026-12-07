@@ -646,7 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
             ("presence-penalty", "flat penalty on a token seen in the window"),
             ("frequency-penalty", "penalty growing with how often a token was seen"),
             ("repetition-penalty", "multiplicative penalty on seen tokens, > 0 (1 = off)"),
-            ("penalty-last-n", "the window the penalties look back over, in tokens (at most 4096)"),
+            ("penalty-last-n", f"the window the penalties look back over, in tokens (at most {PENALTY_WINDOW_MAX})"),
             ("seed", "fix the random draw, an integer")):
         ap.add_argument(f"--{key}", type=sampling_option(key.replace("-", "_")), metavar="N", default=None,
                         help=f"default {key.replace('-', '_')} for requests that leave it out, over the model file's: {text}")
