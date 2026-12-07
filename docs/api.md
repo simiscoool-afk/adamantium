@@ -38,7 +38,7 @@ the request comes from the server's own address, so a page loaded across the net
 | 404 | no such path, or a model this server does not serve | none | no |
 | 409 | a model load or unload refused because requests are active or queued | 2 s | yes, once requests drain |
 | 413 | a body over `--max-payload-mib`, or over 64 KiB for a control request | none | no |
-| 415 | the body is not `application/json` | none | no |
+| 415 | a control request, or (with no `--api-key`) a request from a web page, without `Content-Type: application/json` | none | no — send JSON |
 | 503 | the server could not answer this one | see below | usually yes |
 | 500 | the engine failed on a request it accepted | none | the next request restarts it |
 
@@ -52,6 +52,16 @@ the server expects to be in that state:
 
 A 400 carries no hint, because waiting changes nothing. Neither does an engine that ended mid-request: the
 server's own next request starts it again, so a delay the client added on its own would only make it later.
+
+415 is about who is asking, not about whether the bytes are JSON. A script or an SDK sends no `Origin` header, and on a
+model route it is never asked to declare a content type: a `POST /v1/chat/completions` carrying
+`Content-Type: text/plain` with a JSON body in it is a normal 200, and a body that is not JSON at all is a 400 about the
+JSON. Two places do enforce it. **Control requests** — `/load`, `/unload`, `/api/pricing`, `/api/totals-reset`,
+`/api/monitor/clear` — must name `application/json`, always, key or no key, from any client, because only the server's
+own page may send them. And on a server running **without** `--api-key`, any `/v1/` request that carries an `Origin` must
+name it too: a browser adds `Origin` to a cross-site form submission, and with no key to check, insisting on the JSON
+type is what stops another site's page from pushing a request at the model. With `--api-key` set the key *is* that check,
+and the type is not asked for; a page on an origin the server was never told about is a 403 before either is looked at.
 
 ## Error bodies
 
