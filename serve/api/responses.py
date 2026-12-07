@@ -326,6 +326,13 @@ def check_request(req: dict) -> None:
     if req.get("prompt"):
         raise ResponsesError("stored prompt templates are not supported: send instructions and input",
                              "prompt", "unsupported_parameter")
+    # `truncation` is the API's `Literal["auto", "disabled"]`, and the answer reports "disabled" whatever arrives
+    # (it is a constant in the response skeleton), so a value outside those two is not a strategy the server picked -
+    # it is a client that meant one of them and typed another. `auto` still passes: this server never truncates
+    # (serve/server.py:10), and whether that should be refused outright is a separate question, not a type error.
+    truncation = req.get("truncation")
+    if truncation is not None and truncation not in ("auto", "disabled"):
+        raise ResponsesError(f'truncation must be "auto" or "disabled", not {truncation!r}', "truncation")
     n = req.get("max_output_tokens")
     if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 1):
         raise ResponsesError("max_output_tokens must be a positive whole number", "max_output_tokens")
