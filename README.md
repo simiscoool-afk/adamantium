@@ -4,8 +4,8 @@
 [![Release](https://img.shields.io/github/v/release/simiscoool-afk/adamantium?include_prereleases)](https://github.com/simiscoool-afk/adamantium/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-*CI builds Linux and Windows and runs `ctest -L cpu`; the `gpu`-labelled tests are not run by CI, so that badge is
-not a claim about a card — see [Measured on Ampere](#measured-on-ampere).*
+*CI compiles on Linux and Windows and runs `ctest -L cpu -LE avx512` plus the Python suite; the `gpu`-labelled
+tests are not run by CI, so that badge is not a claim about a card — see [Measured on Ampere](#measured-on-ampere).*
 
 Adamantium is a local inference engine for the **Qwen3.8-Flash-Next** mixture-of-experts model, built for consumer
 NVIDIA cards: Ada Lovelace (RTX 40-series, sm_89) and Ampere (RTX 30-series, sm_86). Experts that do not fit in VRAM
