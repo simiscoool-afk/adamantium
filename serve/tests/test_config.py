@@ -19,9 +19,11 @@ from serve.config import (  # noqa: E402
     CONFIG_VERSION,
     ENTRY_OPTIONS,
     MODEL_OPTIONS,
+    PENALTY_WINDOW_MAX,
     SAMPLING_KEYS,
     budget_count,
     build_parser,
+    checked_sampling,
     check_engine_flags,
     engine_flags_of,
     load_config_file,
@@ -674,6 +676,49 @@ class Startup(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn(f"[server] error: model: file not found: {gone} (--model)", r.stderr)
         self.assertNotIn("Errno", r.stderr)
+
+
+def engine_penalty_cap():
+    """kPenaltyWindowCap as the engine compiles it (src/program/serve/state.hpp); None when the C++ sources are
+    not next to this checkout, which is how an installed server ships."""
+    src = ROOT / "src/program/serve/state.hpp"
+    if not src.is_file():
+        return None
+    found = re.search(r"kPenaltyWindowCap\s*=\s*(\d+)", src.read_text(encoding="utf-8", errors="replace"))
+    return int(found.group(1)) if found else None
+
+
+class PenaltyWindowCap(unittest.TestCase):
+    """The server refuses exactly the penalty windows the engine refuses, from the same number.
+
+    4096 sits in three places: kPenaltyWindowCap in C++, PENALTY_WINDOW_MAX in serve/config.py (which builds the
+    400's wording from it), and the --penalty-last-n help line. config.py's comment says the first two are one
+    value; nothing enforced it. Change the engine's cap and the server goes on answering 400 for a window the
+    engine would accept - or forwarding one the engine then refuses - while naming a bound that no longer exists,
+    in a message and a --help no test reads. This reads the engine's own source, so the pair cannot drift apart
+    quietly; the C++-source pattern is already used above by engine_parser_flags().
+    """
+
+    def test_the_constant_is_the_engines(self):
+        cap = engine_penalty_cap()
+        if cap is None:
+            self.skipTest("src/program/serve/state.hpp is not next to this checkout")
+        self.assertEqual(PENALTY_WINDOW_MAX, cap,
+                         "serve/config.py's PENALTY_WINDOW_MAX no longer matches the engine's kPenaltyWindowCap")
+
+    def test_the_boundary_the_engine_sees(self):
+        cap = engine_penalty_cap() or PENALTY_WINDOW_MAX      # without the sources, still checks itself
+        checked_sampling({"repetition_penalty": 1.1, "penalty_last_n": cap})          # the top the engine takes
+        checked_sampling({"repetition_penalty": 1.1, "penalty_last_n": 0})            # and its bottom
+        with self.assertRaises(ValueError) as caught:
+            checked_sampling({"repetition_penalty": 1.1, "penalty_last_n": cap + 1})  # engine: request_parse.cpp
+        self.assertIn(f"0..{cap}", str(caught.exception),
+                      "the 400 names a bound other than the engine's")
+
+    def test_the_help_line_names_the_same_cap(self):
+        opt = next(a for a in build_parser()._actions if a.dest == "penalty_last_n")
+        self.assertIn(f"at most {PENALTY_WINDOW_MAX}", opt.help,
+                      "--penalty-last-n copied the number by hand and has drifted from the validator")
 
 
 if __name__ == "__main__":
