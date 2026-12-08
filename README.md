@@ -180,7 +180,7 @@ measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S` quant, which is built locally from a 
   [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md).
 - **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality.md).
 - **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
-  [changelog](docs/changelog/index.md), [versioning](docs/versioning.md), [contributing](CONTRIBUTING.md).
+  [changelog](docs/changelog/index.md), [versioning](docs/versioning.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md).
 
 ## Credits
 
