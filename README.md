@@ -203,7 +203,7 @@ measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S` quant, which is built locally from a 
 - **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
   [changelog](docs/changelog/index.md), [versioning](docs/versioning.md), [contributing](CONTRIBUTING.md).
 
-**Help wanted: have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+**Help wanted:** have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
 Two cards, any architecture, would close the quality gates that everything else here is waiting on.
 
 ## Credits
