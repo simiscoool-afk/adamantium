@@ -1,0 +1,12 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Upstream Basalt
+    url: https://github.com/jesdga95/basalt
+    about: >-
+      Blackwell and other-hardware questions belong upstream. This fork carries Ada (sm_89) and Ampere (sm_86)
+      only and does not carry Blackwell-only paths.
+  - name: Model packs and their licence
+    url: https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt
+    about: >-
+      Downloads and the Qwen Community Licence 1.0 terms for the packs. The packs are not under the engine's MIT
+      licence, so licence questions are not engine issues.
