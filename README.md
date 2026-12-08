@@ -35,47 +35,6 @@ what card, at what power limit, and whether it has been repeated since.
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The web UI while a reply streams" width="720"></p>
 
-**Help wanted:** have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
-Two cards, any architecture, would close the quality gates that everything else here is waiting on.
-
-## What this fork changes
-
-Upstream builds for Blackwell-class cards — every performance number it publishes is an RTX 5090. This fork takes the
-opposite position: Blackwell-only paths are not carried, and the hardware it is checked against is Ampere.
-
-The list below is the short version of [0.3.4](docs/changelog/0.3.4.md), [0.3.5](docs/changelog/0.3.5.md) and
-[1.0.0-beta](docs/changelog/1.0.0-beta.md), the newest release and the first on this fork's own number. **The
-current tree is ahead of it**: 26 merged changes and 84 commits since that tag, listed in
-[changelog](docs/changelog/index.md), so a build from `main` is not what the release archives contain.
-
-**What 1.0.0-beta changed for a caller.** The console page was rebuilt, in three steps so each could be tested:
-two Server-Sent Events feeds (`/api/state/stream`, `/api/logs/stream`) sharing one state frame so the panels
-cannot disagree with each other, then lifetime counters, then pricing (`POST /api/pricing`,
-`POST /api/totals-reset`). Its own page is the account.
-
-**What a client is told when something goes wrong.** A wrong API key, a refused `Host` or a body the server will not
-parse now arrives as *that* answer rather than a generic 500; `content` is a string again, with `null` kept for the one
-message OpenAI says means a tool call; the refusals worth retrying say when in `Retry-After` and the ones that will not
-change by waiting say nothing; an Anthropic error comes in Anthropic's envelope whether or not the client asked to
-stream; and an engine that has died stops blaming your prompt — a closed pipe is a 503 that restarts it, not a 400
-about your request. What each status means to a client is a page of its own: [the HTTP interface](docs/api.md).
-
-**Stopping.** A stop that lands while weights are loading ends the server and the engine together (it used to kill the
-server alone and leave the engine holding the cards), and a stop that lands mid-reply lets the reply finish first.
-
-**Serving.** llama.cpp's `/tokenize` and `/detokenize`, so a tokenizer can be driven over HTTP; a model that dies on
-the way up stops being re-launched by every request that arrives; `--api-key-file FILE` keeps the key out of `ps`; a
-base URL ending in `/v1` works with Anthropic clients.
-
-**Taken from newer Basalt, ported rather than merged.** The request monitor at `/api-monitor` and Prometheus text on
-`/metrics`. Both are described where they live: [`--api-monitor`](docs/running.md#the-stats-page) and
-[the API table](docs/api.md).
-
-**Rules this fork keeps.** [Release numbers](docs/versioning.md) stay on the upstream line the tree is built on, so a
-tag here can never collide with one upstream used. Docs are [English only](CONTRIBUTING.md). Interfaces — binaries,
-pack format, flags, metric names — are never renamed. And commit history is not rewritten: see
-[Credits](#credits).
-
 ## Requirements
 
 - Linux x86-64 with AVX2 (AVX-512 is used when present), or Windows 10 1903+ x64 ([platforms](docs/platforms.md)).
@@ -147,6 +106,44 @@ other), and the page itself at `/`. Every route, every status and what each one 
 Two things worth knowing before you expose it. It binds to localhost and expects to sit behind something you trust;
 and it keeps nothing about your requests in memory unless you start it with `--api-monitor`.
 
+## What this fork changes
+
+Upstream builds for Blackwell-class cards — every performance number it publishes is an RTX 5090. This fork takes the
+opposite position: Blackwell-only paths are not carried, and the hardware it is checked against is Ampere.
+
+The list below is the short version of [0.3.4](docs/changelog/0.3.4.md), [0.3.5](docs/changelog/0.3.5.md) and
+[1.0.0-beta](docs/changelog/1.0.0-beta.md), the newest release and the first on this fork's own number. **The
+current tree is ahead of it**: 26 merged changes and 84 commits since that tag, listed in
+[changelog](docs/changelog/index.md), so a build from `main` is not what the release archives contain.
+
+**What 1.0.0-beta changed for a caller.** The console page was rebuilt, in three steps so each could be tested:
+two Server-Sent Events feeds (`/api/state/stream`, `/api/logs/stream`) sharing one state frame so the panels
+cannot disagree with each other, then lifetime counters, then pricing (`POST /api/pricing`,
+`POST /api/totals-reset`). Its own page is the account.
+
+**What a client is told when something goes wrong.** A wrong API key, a refused `Host` or a body the server will not
+parse now arrives as *that* answer rather than a generic 500; `content` is a string again, with `null` kept for the one
+message OpenAI says means a tool call; the refusals worth retrying say when in `Retry-After` and the ones that will not
+change by waiting say nothing; an Anthropic error comes in Anthropic's envelope whether or not the client asked to
+stream; and an engine that has died stops blaming your prompt — a closed pipe is a 503 that restarts it, not a 400
+about your request. What each status means to a client is a page of its own: [the HTTP interface](docs/api.md).
+
+**Stopping.** A stop that lands while weights are loading ends the server and the engine together (it used to kill the
+server alone and leave the engine holding the cards), and a stop that lands mid-reply lets the reply finish first.
+
+**Serving.** llama.cpp's `/tokenize` and `/detokenize`, so a tokenizer can be driven over HTTP; a model that dies on
+the way up stops being re-launched by every request that arrives; `--api-key-file FILE` keeps the key out of `ps`; a
+base URL ending in `/v1` works with Anthropic clients.
+
+**Taken from newer Basalt, ported rather than merged.** The request monitor at `/api-monitor` and Prometheus text on
+`/metrics`. Both are described where they live: [`--api-monitor`](docs/running.md#the-stats-page) and
+[the API table](docs/api.md).
+
+**Rules this fork keeps.** [Release numbers](docs/versioning.md) stay on the upstream line the tree is built on, so a
+tag here can never collide with one upstream used. Docs are [English only](CONTRIBUTING.md). Interfaces — binaries,
+pack format, flags, metric names — are never renamed. And commit history is not rewritten: see
+[Credits](#credits).
+
 ## Measured on Ampere
 
 This fork's own hardware. CI has no GPU — its test step is `ctest -L cpu`, which leaves 104 `gpu`-labelled tests
@@ -205,6 +202,9 @@ measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S` quant, which is built locally from a 
 - **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality.md).
 - **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
   [changelog](docs/changelog/index.md), [versioning](docs/versioning.md), [contributing](CONTRIBUTING.md).
+
+**Help wanted: have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+Two cards, any architecture, would close the quality gates that everything else here is waiting on.
 
 ## Credits
 
