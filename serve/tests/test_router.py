@@ -545,6 +545,42 @@ class FailedLoad(Base):
         # and the failed swap costs nothing: A is still current and still serves
         self.assertEqual(self.chat("A")[0], 200, "a refused park left the router unable to serve the model it had")
 
+    def test_a_failed_load_prints_no_ready_line(self):
+        """A swap that failed at the load prints its error and nothing else, because the line saying the swap
+        finished sits after the `except` that returns. That ordering is the entire defence and nothing covered it:
+        move the print into the `finally` - where a line that runs "whatever happens" naturally drifts - and every
+        assertion in this file still passes while the console tells an operator `B ready` directly beneath
+        `B did not load`. An operator who believes the second line sends traffic to a model that is not there."""
+        self.assertEqual(self.chat("A")[0], 200)                    # A is current, so the next request swaps
+        self.engines["B"].fail = "not enough device memory"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status, body = self.chat("B")
+        said = out.getvalue()
+        self.assertEqual(status, 503, body)
+        self.assertIn("B did not load: not enough device memory", said)
+        for claim in ("ready in", "woke in", "swap: B ready", "swap: B woke"):
+            self.assertNotIn(claim, said, f"a failed swap said the model was loaded: {said!r}")
+
+    def test_a_swap_that_failed_while_parking_prints_no_ready_line(self):
+        """The other half of the same ordering. Here the outgoing model refuses to end, so the requested model was
+        never started at all; the error names the outgoing model, and the run must still end without a ready line -
+        otherwise the console both blames a model and announces it ready in the same breath."""
+        self.assertEqual(self.chat("A")[0], 200)
+
+        def refuse():
+            raise RuntimeError("the engine is busy (1 request running)")
+
+        self.svcs["A"].swap_out = refuse
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status, body = self.chat("B")
+        said = out.getvalue()
+        self.assertEqual(status, 503, body)
+        self.assertIn("A would not end, so B was not started", said)
+        for claim in ("ready in", "woke in", "swap: B ready", "swap: B woke"):
+            self.assertNotIn(claim, said, f"a swap that never reached the load said the model was ready: {said!r}")
+
     def test_waiting_clients_get_the_error_and_the_server_stays_up(self):
         self.assertEqual(self.chat("A")[0], 200)
         self.engines["B"].fail = "not enough device memory"

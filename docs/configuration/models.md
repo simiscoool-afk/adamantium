@@ -51,6 +51,9 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
   for it at that moment, in one batch.
 - A failed load answers its batch with a 503 naming the model, and the queue goes on. A load tries twice. With one model, a failed start
   load ends the server.
+  A failed swap says only its error. The line that reports a swap finished comes after the failure leaves,
+  so `error: B did not load` is never followed by `swap: B ready` - and when the outgoing model is the one
+  that refused to end, the error names that model, not the one that was never started.
 
 ## What a swap keeps
 
