@@ -113,7 +113,7 @@ not.
 
 | Path | Answer |
 |---|---|
-| `GET /health` | up, loaded, loading, percent, context, whether a key is wanted, swap state. No key. |
+| `GET /health`, also `GET /api/health` | up, loaded, loading, percent, context, whether a key is wanted, swap state. No key, either path. |
 | `GET /props` | what the server is: version, model and alias, geometry, the flags it was started with |
 | `GET /metrics` | counters: requests in flight and queued, tokens per second, the conversation cache's figures, and — always — the lifetime totals with `cost_usd` and the rates it was computed from. `?model=` for one model; `?format=prometheus` (or an `Accept: application/openmetrics-text`) answers Prometheus 0.0.4 text instead of JSON |
 | `GET /status` | the current or last request, its rate, and the tail of its answer |
@@ -184,6 +184,38 @@ process, so the reader starts over rather than showing a gap as though it were c
 cursor, `dropped` says so once; the missed lines are gone and the page says that instead of pretending.
 
 A proxy in front of either must not buffer: both send `X-Accel-Buffering: no` for exactly that reason.
+
+## Ending a reply's thinking: `POST /v1/answer_now`
+
+A reasoning model can spend its whole budget thinking while the person waiting has already decided they want the answer.
+`answer_now` ends the thinking of a request that is still running: the reply goes on from where it stands and answers
+with what it has, rather than being cancelled. `/props` lists `answer_now` among `basalt.capabilities`, so a client can
+ask whether the server it is pointed at has it.
+
+Name the request one of two ways:
+
+- **`{"request_id": "..."}`** — the reply to end. That is the `id` in every completion body and the same value the
+  response carries in its **`X-Request-Id`** header, which is how a streaming client learns it: its own `id` only
+  arrives in the first chunk. An id the client sent as `x-client-request-id` works too, and is answered the same way.
+- **the session** — the conversation's id, from the `X-Session-Id`, `x-llm-flow-id`, `x-claude-code-session-id` or
+  `x-session-affinity` header that its other requests carried, or as the body's **`session_id`**. A session addresses
+  the newest live request of that conversation. There is no `session` key in the body; sending one reads as "nothing was
+  named".
+
+A success is `200` with `{"object": "answer_now", "request_id": ..., "state": ...}`, and `state` is what the request
+was doing when the ask landed — `queued`, `prompt` or `thinking`. Every other answer is a refusal, and its code says
+which kind:
+
+| | |
+|---|---|
+| `400 no_target` | neither a `request_id` nor a session was named |
+| `404 unknown_request` | no running or recent request carries that id |
+| `404 unknown_session` | that session has no request running now |
+| `409 not_thinking` | the request exists but cannot be answered early; the body says the `state` it is really in, `finished` for a reply that is already over |
+
+A `request_id` that is not a string is a `400`. The ask itself is a flag the running reply reads as it goes, so asking
+costs nothing and a reply that has already stopped thinking is left alone rather than disturbed. Asking again after the
+reply ended is the `409` above, not a second answer: the same request cannot be ended twice.
 
 ## What the counters add up to
 
