@@ -1,0 +1,222 @@
+"""A wrong method on a route that exists says which method it wants.
+
+`http.server` dispatches by method name, so this handler's two entry points, `do_GET` and `do_POST`, each fall through
+to their own idea of "I don't know this path". A client that used the right URL and the wrong verb was told about
+something else entirely, in a way that sent it looking in the wrong place:
+
+    GET  /v1/chat/completions -> 404 {"error": {"message": "not found"}}
+    POST /metrics             -> 404 {"error": {"code": "model_not_found", "param": "model",
+                                                "message": "model is required"}}
+
+The first reads as a typo in the URL when the URL is right; the second blames `model`, a field `/metrics` has never
+read. RFC 9110 has the answer for both: **405 Method Not Allowed**, with an `Allow` header naming what does work.
+Upstream made the same change for the GET side (`28f09695`, "a GET on a POST-only route answers 405 with Allow, not a
+bare 404"); this covers both directions, because the POST side was lying about a field name.
+
+The two route tables are module-level constants and they are the whole mechanism: nothing here guesses from the path
+prefix, and a path that is not a route stays a 404, which is the honest answer for it.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import unittest
+
+from serve.tests.test_router import ROUTES, Base
+
+# Verbatim from serve/handler.py: every route that dispatches only under one verb. The monitor pair is left out because
+# those routes exist only with --api-monitor, where a 405 would claim a route the server does not have.
+POST_ONLY = ("/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+             "/v1/answer_now", "/v1/load", "/v1/unload", "/v1/vram",
+             "/models/load", "/models/unload", "/load", "/unload",
+             "/tokenize", "/detokenize", "/api/pricing", "/api/totals-reset")
+GET_ONLY = ("/", "/health", "/api/health", "/metrics", "/props", "/slots", "/status",
+            "/v1/status", "/v1/models", "/models", "/api/logs", "/api/logs/stream", "/api/state/stream")
+ASSETS = ("/fonts/app.woff2", "/web/app.js")
+
+
+class WrongMethod(Base):
+    # ------------------------------------------------------------------ helpers
+    def call(self, method, path, payload=None):
+        """status, headers, parsed-json-body-or-raw-text. Parsed through json so an HTML page cannot pass for it."""
+        body = json.dumps(payload).encode() if payload is not None else None
+        c = self.conn()
+        try:
+            c.request(method, path, body=body,
+                      headers={"content-type": "application/json"} if body else {})
+            r = c.getresponse()
+            raw = r.read()
+            try:
+                return r.status, dict(r.headers), json.loads(raw.decode()), raw
+            except Exception:
+                return r.status, dict(r.headers), None, raw
+        finally:
+            c.close()
+
+    def assert_method_refusal(self, method, path, wanted):
+        status, headers, parsed, raw = self.call(method, path, {})
+        self.assertEqual(405, status, f"{method} {path} -> {status}, body {raw[:80]!r}")
+        self.assertIsNotNone(parsed, f"{method} {path} did not answer JSON: {raw[:80]!r}")
+        self.assertIn(wanted, headers.get("Allow", ""),
+                      f"{method} {path} refused the method without saying what to use: {headers}")
+        self.assertIn("OPTIONS", headers.get("Allow", ""),
+                      "the server answers OPTIONS for every path (do_OPTIONS), so Allow that omits it is incomplete")
+        msg = parsed["error"]["message"]
+        self.assertIn(path, msg, f"the refusal does not name the path the client asked about: {msg!r}")
+        self.assertIn(wanted, msg, f"the refusal does not name the method that works: {msg!r}")
+        self.assertEqual("invalid_request_error", parsed["error"]["type"],
+                         "a wrong method is the request's problem, not the server's")
+        self.assertNotIn("Retry-After", headers,
+                         "a method mistake will not read differently in a moment, so a delay would be a lie")
+        return parsed
+
+    # ------------------------------------------------------------------ the two directions
+    def test_a_get_on_a_post_only_route_names_the_method(self):
+        for path in POST_ONLY:
+            with self.subTest(path=path):
+                self.assert_method_refusal("GET", path, "POST")
+
+    def test_a_post_on_a_read_only_route_names_the_method(self):
+        for path in GET_ONLY:
+            with self.subTest(path=path):
+                self.assert_method_refusal("POST", path, "GET")
+
+    def test_a_post_to_an_asset_path_is_not_answered_as_a_missing_model(self):
+        """/fonts/ and /web/ are served by prefix, so they are not single paths to list; the same refusal by prefix."""
+        for path in ASSETS:
+            with self.subTest(path=path):
+                status, headers, parsed, raw = self.call("POST", path, {})
+                self.assertEqual(405, status, f"{path} -> {status} {raw[:60]!r}")
+                self.assertIn("GET", headers.get("Allow", ""))
+
+    # ------------------------------------------------------------------ the specific lie that started this
+    def test_the_refusal_blames_the_method_and_not_a_field_the_route_never_reads(self):
+        """`POST /metrics` used to answer "model is required" with code model_not_found.
+
+        `/metrics` reads no `model` field, so a client told this goes looking for a bug it does not have. And
+        `model_not_found` is the code for "no model of that name": spending it on "you used the wrong verb" makes the
+        two permanent synonyms (see #82, which is about that same code).
+        """
+        for path in ("/metrics", "/health", "/props", "/v1/models", "/", "/api/logs"):
+            with self.subTest(path=path):
+                parsed = self.assert_method_refusal("POST", path, "GET")
+                err = parsed["error"]
+                self.assertNotEqual("model_not_found", err.get("code"),
+                                    f"{path} spent the model code on a method mistake: {err}")
+                self.assertNotEqual("model", err.get("param"),
+                                    f"{path} still blames a field it does not read: {err}")
+
+    # ------------------------------------------------------------------ what must NOT change
+    def test_an_unknown_path_is_still_404_under_both_methods(self):
+        """405 is only for a route that exists. A typo in the URL stays a 404, or every 404 becomes a guess."""
+        for method in ("GET", "POST"):
+            for path in ("/v1/not-a-route", "/not-a-route", "/v1/models/a/model/path", "/metrics/extra"):
+                with self.subTest(method=method, path=path):
+                    status, _, _, raw = self.call(method, path, {} if method == "POST" else None)
+                    self.assertEqual(404, status, f"{method} {path} -> {status} {raw[:60]!r}")
+
+    def test_each_route_still_answers_the_method_it_wants(self):
+        """The tables sit in front of real traffic; prove they did not start refusing the call that works."""
+        status, headers, parsed, raw = self.call("POST", "/v1/chat/completions",
+                                                 {"model": "A", **ROUTES["/v1/chat/completions"]})
+        self.assertEqual(200, status, f"a working completion stopped answering: {raw[:120]!r}")
+        self.assertNotIn("Allow", headers, "a successful request should not carry a 405's header")
+        self.assertEqual("A", parsed["model"])
+        for path in ("/health", "/metrics", "/props", "/v1/models", "/status", "/api/logs"):
+            with self.subTest(path=path):
+                status, _, parsed, raw = self.call("GET", path)
+                self.assertEqual(200, status, f"{path} -> {status} {raw[:80]!r}")
+                self.assertIsNotNone(parsed, f"{path} stopped answering JSON on GET: {raw[:60]!r}")
+
+    def test_the_console_page_and_the_model_list_are_still_reachable_by_get(self):
+        status, headers, _, raw = self.call("GET", "/")
+        self.assertEqual(200, status)
+        self.assertTrue(raw.lstrip().startswith(b"<"), "the console page is HTML and should stay that way")
+        status, _, parsed, _ = self.call("GET", "/v1/models")
+        self.assertEqual(200, status)
+        self.assertEqual("list", parsed["object"])
+
+    def test_options_still_answers_for_a_route_and_a_non_route_alike(self):
+        """do_OPTIONS preflights any path without a key check; the new 405s must not swallow it."""
+        for path in ("/v1/chat/completions", "/metrics", "/no-such-path"):
+            c = self.conn()
+            try:
+                c.request("OPTIONS", path, headers={"origin": "http://app.example",
+                                                    "access-control-request-method": "POST"})
+                r = c.getresponse()
+                r.read()
+                with self.subTest(path=path):
+                    self.assertEqual(204, r.status, "a browser preflight stopped working")
+            finally:
+                c.close()
+
+
+class WrongMethodBehindAKey(unittest.TestCase):
+    """The key is asked for before the method is discussed, on routes that want one."""
+
+    def setUp(self):
+        from serve.engine.mock import MockEngine
+        from serve.frontend import ChatTemplate
+        from serve.handler import serve
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+        from pathlib import Path
+
+        tok = ByteTokenizer()
+        self.svc = Service(MockEngine(tok, "hello there"), tok,
+                           ChatTemplate.from_file(Path(__file__).resolve().parents[2] / "serve/chat_template.jinja"))
+        self.svc.api_key = "test-key"
+        self.httpd = serve(self.svc, port=0)
+        self.port = self.httpd.server_address[1]
+        self.addCleanup(self.httpd.shutdown)
+        self.addCleanup(self.httpd.server_close)
+
+    def status(self, method, path, key=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            hdrs = {"content-type": "application/json"} if key else {}
+            if key:
+                hdrs["Authorization"] = f"Bearer {key}"
+            c.request(method, path, body=b"{}" if method == "POST" else None, headers=hdrs)
+            r = c.getresponse()
+            r.read()
+            return r.status
+        finally:
+            c.close()
+
+    def test_a_missing_key_is_still_the_first_answer(self):
+        """No key must never turn into a lesson about methods: 401 is the only thing worth saying."""
+        for method, path in (("POST", "/v1/chat/completions"), ("POST", "/metrics"),
+                             ("POST", "/v1/models"), ("GET", "/metrics")):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(401, self.status(method, path),
+                                 f"{method} {path} answered without a key, or answered the wrong thing")
+
+    def test_the_wrong_method_is_refused_once_the_key_is_right(self):
+        self.assertEqual(405, self.status("POST", "/metrics", key="test-key"))
+        self.assertEqual(200, self.status("GET", "/metrics", key="test-key"))
+
+    def test_health_is_free_to_probe_by_get_and_still_wants_a_key_to_post(self):
+        """/health answers a GET with no key by design; a POST is refused for the key before the method.
+
+        `do_POST` opens with the key check for every path, so with a key configured an anonymous POST to a route whose
+        GET side is public gets 401, and only then 405. That ordering is left exactly as it was: the key is the
+        more important answer, and changing which of the two comes first is a security decision, not a wording fix.
+        """
+        self.assertEqual(200, self.status("GET", "/health"))
+        self.assertEqual(401, self.status("POST", "/health"))
+        self.assertEqual(405, self.status("POST", "/health", key="test-key"))
+
+    def test_a_post_only_route_talks_about_the_method_even_without_a_key(self):
+        """Chosen, and true of the GET side because do_GET checks the key per route and this route is not a GET route.
+
+        A 405 is correct whatever the key situation - the method is not allowed at all - and it reveals nothing an
+        anonymous prober does not already have: `/health` answers with no key, and the path list is this server's own
+        published documentation. 401 for `POST /tokenize` is the answer that matters and it still comes first.
+        """
+        self.assertEqual(405, self.status("GET", "/tokenize"))
+        self.assertEqual(401, self.status("POST", "/tokenize"))
+
+
+if __name__ == "__main__":
+    unittest.main()
