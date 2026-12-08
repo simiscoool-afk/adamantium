@@ -1,0 +1,110 @@
+name: Bug report
+description: Something does not build, start, answer, or match what the docs say it does.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Everything below is the difference between a reproduction and a week of guessing. If you do not know a
+        value, write "unknown" - a wrong guess costs more than a gap.
+  - type: input
+    id: build
+    attributes:
+      label: Build
+      description: >-
+        The release tag, or the commit `git rev-parse --short HEAD` prints if you built the tree. The current
+        tree is ahead of the newest release archive, so this says which code you ran.
+      placeholder: v1.0.0-beta, or 9f5aa053
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Release archive or your own build
+      options:
+        - A release archive (Releases page)
+        - Built from the source tree
+        - A package manager or container
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Linux, Windows, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Cards and power limit
+      description: >-
+        Paste this. The power limit belongs in the report because several numbers in this project's docs move
+        with it, and a card at a third of its cap is a different machine.
+      value: |
+        nvidia-smi --query-gpu=name,memory.total,power.limit,driver_version --format=csv
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: cuda
+    attributes:
+      label: CUDA level and compute capability
+      description: >-
+        `nvcc --version` if you built, or the driver's CUDA level if you used an archive (`nvidia-smi` header).
+        Capability from `nvidia-smi --query-gpu=compute_cap --format=csv,noheader`.
+      placeholder: cuda_13.x / driver CUDA 13.x, sm_86
+  - type: textarea
+    id: ram
+    attributes:
+      label: System RAM
+      description: The expert tier lives in RAM (and on the SSD when RAM is short), so this is not a footnote.
+      value: |
+        free -g | head -2
+      render: text
+  - type: input
+    id: pack
+    attributes:
+      label: Model pack and the flags you started with
+      description: File name plus flags or `basalt_config.json`. Redact any API key before posting.
+      placeholder: Qwen3.8-FN-UD-IQ4_XS.basalt, --gpu 0,1 --kv int8 --spec 5
+  - type: textarea
+    id: repro
+    attributes:
+      label: What you did, and what came back
+      description: >-
+        The command, the actual output, the behaviour you expected. The engine's stderr lines are the most useful
+        part - every one of them carries a level and a decision - so paste them whole rather than summarising.
+      value: |
+        Command:
+
+        Actual:
+
+        Expected:
+
+        Engine stderr (whole lines, please):
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: repeat
+    attributes:
+      label: Does it repeat?
+      description: >-
+        Say which you actually have. Output that changes between identical requests is a known open question on
+        this hardware (expert placement and session state are under measurement), so "sometimes" is a different
+        report from "every time" and the two get looked at by different people.
+      options:
+        - Every run
+        - Sometimes - same request, different answer
+        - Once so far
+        - Not tried twice
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: What you changed in between, if anything.
+    validations:
+      required: false

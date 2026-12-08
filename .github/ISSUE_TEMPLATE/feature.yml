@@ -1,0 +1,40 @@
+name: Feature or hardware request
+description: Something you want the engine to do, or a card you want it to work on.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: >-
+        The job, not the implementation. "I want two packs served from one 12 GiB card" is worth more than
+        "add a --multi flag".
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Your hardware
+      description: Card, VRAM, system RAM, and the power limit if you have capped it.
+      render: text
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Which project should own this
+      description: >-
+        This fork carries CUDA on Ada (sm_89) and Ampere (sm_86) on Linux and Windows. Blackwell-only paths
+        (tensor maps, distributed shared memory, programmatic dependent launch, native FP4) are not carried here.
+      options:
+        - Ada or Ampere - this fork's own target
+        - Both architectures, so upstream too
+        - Blackwell or another architecture - Basalt upstream owns that
+        - Server or API only, no engine change
+    validations:
+      required: true
+  - type: textarea
+    id: help
+    attributes:
+      label: Could you test it?
+      description: >-
+        Spare compute is the scarcest thing here: the quality gates wait on a card with room on it, and CI has
+        no GPU at all. Say what you have, roughly, and for how long.
