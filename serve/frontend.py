@@ -436,6 +436,31 @@ def _tool_list(value, wrapper: str | None) -> list[dict]:
     return stable_tool_order(tools, lambda t: (t.get(wrapper, t) if wrapper and t.get("type") == wrapper else t)["name"])
 
 
+def tool_args_of(text: str) -> dict:
+    """A tool call's `arguments` from a *history* turn, as the mapping the chat template requires.
+
+    A model that ran out of tokens mid-call writes truncated JSON, and the client replays that turn forever after -
+    usually beside the error result that came back for it. `json.loads` on it raises, which the API answers with a 400
+    for that request and for every later one in the conversation: the history cannot be fixed from the client side
+    without editing it. So anything that is not a mapping is kept **as written** and the turn renders - the same thing
+    upstream does (basalt 42d21175), extended to the JSON that parses but is not an object, because `arguments` of `5`
+    or `[1, 2]` reaches the template and raises there instead ("must be an object/map").
+
+    Empty text and JSON `null` stay `{}`: they already meant "no arguments", and nothing here changes that.
+    """
+    if not text.strip():
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {"arguments": text}                      # not JSON at all: the text the model wrote, kept
+    if isinstance(parsed, dict):
+        return parsed
+    if parsed is None:
+        return {}
+    return {"arguments": text}                          # a scalar or a list: as written, since a mapping is needed
+
+
 def _order_chat_tool_results(messages: list[dict]) -> None:
     """Restore a complete, unambiguous run of tool results to its assistant's call order."""
     i = 0
@@ -480,7 +505,7 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
                     raise ValueError("tool_calls must be a list of objects (each with a \"function\" object)")
                 args = fn.get("arguments")
                 if isinstance(args, str):               # the template needs a mapping
-                    args = json.loads(args) if args.strip() else {}
+                    args = tool_args_of(args)
                 calls.append({"function": {"name": fn.get("name"), "arguments": args or {}}, "_call_id": c.get("id")})
             out["tool_calls"] = calls
         messages.append(out)
