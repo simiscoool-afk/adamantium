@@ -1,14 +1,30 @@
 # Adamantium
 
-Adamantium is a local inference engine for the **Qwen3.8-Flash-Next** mixture-of-experts model. It is a fork of
-[Basalt](https://github.com/jesdga95/basalt) — which is itself a fork of
-[Strata](https://github.com/Niko1221/Strata) — retargeted at NVIDIA Ada Lovelace (RTX 40-series, sm_89) and Ampere
-(RTX 30-series, sm_86). Experts that do not fit in VRAM live in system RAM, and optionally on a second GPU used as a
-peer expert tier, so a large MoE model runs on one workstation behind an OpenAI- and Anthropic-compatible API.
+[![CI](https://github.com/simiscoool-afk/adamantium/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/simiscoool-afk/adamantium/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/simiscoool-afk/adamantium?include_prereleases)](https://github.com/simiscoool-afk/adamantium/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The Ada work came from [Adamant](https://github.com/nixcat-dev/adamant), the port this project continues. Ampere is
-where it is used: `sm_86` serves the model daily on an RTX 3080 Ti and a 3060. Every number below says who measured it,
-on what card, and whether it has been repeated since.
+*CI compiles on Linux and Windows and runs `ctest -L cpu -LE avx512` plus the Python suite; the `gpu`-labelled
+tests are not run by CI, so that badge is not a claim about a card — see [Measured on Ampere](#measured-on-ampere).*
+
+Adamantium is a local inference engine for the **Qwen3.8-Flash-Next** mixture-of-experts model, built for consumer
+NVIDIA cards: Ada Lovelace (RTX 40-series, sm_89) and Ampere (RTX 30-series, sm_86). Experts that do not fit in VRAM
+live in system RAM, and optionally on a second GPU used as a peer expert tier, so a large MoE model runs on one
+workstation behind an OpenAI- and Anthropic-compatible API.
+
+It is a fork of [Adamant](https://github.com/nixcat-dev/adamant) — the `sm_89` port by
+[nixcat-dev](https://github.com/nixcat-dev) — which Adamant built on [Basalt](https://github.com/jesdga95/basalt),
+and Basalt on [Strata](https://github.com/Niko1221/Strata). The line above this repository is therefore
+**Strata → Basalt → Adamant → Adamantium**: Adamant left Basalt at `d2480d125` (2026-11-08) after 83 of its own
+commits, and Adamantium is 330 commits on top of Adamant, carrying every commit Adamant made. [Credits](#credits)
+says what that owes, and `git shortlog -sne` reproduces it.
+
+What this fork is for is a position rather than a feature list. Upstream builds for Blackwell-class cards and
+publishes RTX 5090 numbers; here the Blackwell-only paths are not carried, and the hardware the tree is checked
+against is Ada and Ampere. Whether that ends in a better engine on the cards people own is the open question, and
+the [quality gates](docs/precision/quality.md) are how it gets answered rather than this paragraph. Ampere is where
+it is used daily: `sm_86` serves the model on an RTX 3080 Ti and a 3060. Every number below says who measured it, on
+what card, at what power limit, and whether it has been repeated since.
 
 > **Status: early development.** The Ada port builds and passes its Linux test suite on an RTX 4090 — those are
 > [nixcat-dev](https://github.com/nixcat-dev)'s runs, inherited with the Adamant line. This fork has no Ada card, so no
@@ -18,39 +34,6 @@ on what card, and whether it has been repeated since.
 > platform support is retained as a port requirement.
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The web UI while a reply streams" width="720"></p>
-
-**Help wanted:** have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
-Two cards, any architecture, would close the quality gates that everything else here is waiting on.
-
-## What this fork changes
-
-Upstream builds for Blackwell-class cards — every performance number it publishes is an RTX 5090. This fork takes the
-opposite position: Blackwell-only paths are not carried, and the hardware it is checked against is Ampere.
-
-The list below is the short version of [0.3.4](docs/changelog/0.3.4.md) and [0.3.5](docs/changelog/0.3.5.md).
-
-**What a client is told when something goes wrong.** A wrong API key, a refused `Host` or a body the server will not
-parse now arrives as *that* answer rather than a generic 500; `content` is a string again, with `null` kept for the one
-message OpenAI says means a tool call; the refusals worth retrying say when in `Retry-After` and the ones that will not
-change by waiting say nothing; an Anthropic error comes in Anthropic's envelope whether or not the client asked to
-stream; and an engine that has died stops blaming your prompt — a closed pipe is a 503 that restarts it, not a 400
-about your request. What each status means to a client is a page of its own: [the HTTP interface](docs/api.md).
-
-**Stopping.** A stop that lands while weights are loading ends the server and the engine together (it used to kill the
-server alone and leave the engine holding the cards), and a stop that lands mid-reply lets the reply finish first.
-
-**Serving.** llama.cpp's `/tokenize` and `/detokenize`, so a tokenizer can be driven over HTTP; a model that dies on
-the way up stops being re-launched by every request that arrives; `--api-key-file FILE` keeps the key out of `ps`; a
-base URL ending in `/v1` works with Anthropic clients.
-
-**Taken from newer Basalt, ported rather than merged.** The request monitor at `/api-monitor` and Prometheus text on
-`/metrics`. Both are described where they live: [`--api-monitor`](docs/running.md#the-stats-page) and
-[the API table](docs/api.md).
-
-**Rules this fork keeps.** [Release numbers](docs/versioning.md) stay on the upstream line the tree is built on, so a
-tag here can never collide with one upstream used. Docs are [English only](CONTRIBUTING.md). Interfaces — binaries,
-pack format, flags, metric names — are never renamed. And commit history is not rewritten: see
-[Credits](#credits).
 
 ## Requirements
 
@@ -123,6 +106,44 @@ other), and the page itself at `/`. Every route, every status and what each one 
 Two things worth knowing before you expose it. It binds to localhost and expects to sit behind something you trust;
 and it keeps nothing about your requests in memory unless you start it with `--api-monitor`.
 
+## What this fork changes
+
+Upstream builds for Blackwell-class cards — every performance number it publishes is an RTX 5090. This fork takes the
+opposite position: Blackwell-only paths are not carried, and the hardware it is checked against is Ampere.
+
+The list below is the short version of [0.3.4](docs/changelog/0.3.4.md), [0.3.5](docs/changelog/0.3.5.md) and
+[1.0.0-beta](docs/changelog/1.0.0-beta.md), the newest release and the first on this fork's own number. **The
+current tree is ahead of it**: 40 merged changes and 114 commits since that tag, listed in
+[changelog](docs/changelog/index.md), so a build from `main` is not what the release archives contain.
+
+**What 1.0.0-beta changed for a caller.** The console page was rebuilt, in three steps so each could be tested:
+two Server-Sent Events feeds (`/api/state/stream`, `/api/logs/stream`) sharing one state frame so the panels
+cannot disagree with each other, then lifetime counters, then pricing (`POST /api/pricing`,
+`POST /api/totals-reset`). Its own page is the account.
+
+**What a client is told when something goes wrong.** A wrong API key, a refused `Host` or a body the server will not
+parse now arrives as *that* answer rather than a generic 500; `content` is a string again, with `null` kept for the one
+message OpenAI says means a tool call; the refusals worth retrying say when in `Retry-After` and the ones that will not
+change by waiting say nothing; an Anthropic error comes in Anthropic's envelope whether or not the client asked to
+stream; and an engine that has died stops blaming your prompt — a closed pipe is a 503 that restarts it, not a 400
+about your request. What each status means to a client is a page of its own: [the HTTP interface](docs/api.md).
+
+**Stopping.** A stop that lands while weights are loading ends the server and the engine together (it used to kill the
+server alone and leave the engine holding the cards), and a stop that lands mid-reply lets the reply finish first.
+
+**Serving.** llama.cpp's `/tokenize` and `/detokenize`, so a tokenizer can be driven over HTTP; a model that dies on
+the way up stops being re-launched by every request that arrives; `--api-key-file FILE` keeps the key out of `ps`; a
+base URL ending in `/v1` works with Anthropic clients.
+
+**Taken from newer Basalt, ported rather than merged.** The request monitor at `/api-monitor` and Prometheus text on
+`/metrics`. Both are described where they live: [`--api-monitor`](docs/running.md#the-stats-page) and
+[the API table](docs/api.md).
+
+**Rules this fork keeps.** [Release numbers](docs/versioning.md) stay on the upstream line the tree is built on, so a
+tag here can never collide with one upstream used. Docs are [English only](CONTRIBUTING.md). Interfaces — binaries,
+pack format, flags, metric names — are never renamed. And commit history is not rewritten: see
+[Credits](#credits).
+
 ## Measured on Ampere
 
 This fork's own hardware. CI has no GPU — its test step is `ctest -L cpu`, which leaves 104 `gpu`-labelled tests
@@ -182,6 +203,9 @@ measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S` quant, which is built locally from a 
 - **Build and develop:** [building](docs/building.md), [adding a model](docs/adding-a-model.md), [community runs](docs/community.md),
   [changelog](docs/changelog/index.md), [versioning](docs/versioning.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md).
 
+**Help wanted:** have some spare compute to lend for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+Two cards, any architecture, would close the quality gates that everything else here is waiting on.
+
 ## Credits
 
 - [Basalt](https://github.com/jesdga95/basalt), by [Jesús Gulfo](https://github.com/jesdga95): the engine this is
@@ -190,9 +214,9 @@ measured on the `Qwen3.8-FN-GSQ-RCO-IQ3_S` quant, which is built locally from a 
 - [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this
   project continues, and where the `sm_89` work comes from. Adamantium is its successor under a new name, not a
   replacement of its authorship.
-- Everyone the history names. At `main` on 2026-11-30: **2,841 commits by 162 authors** (173 name-and-email
-  identities), of which 181 are this line's own — 82 nixcat-dev, 69 simiscoool-afk, 24 `adamantium`, 5
-  `adamantium-port`, 1 vermont05. Reproduce it with `git shortlog -sne` and
+- Everyone the history names. At `main` on 2026-12-08: **2,973 commits by 174 authors**, of which **313** are
+  this line's own — 200 simiscoool-afk, 82 nixcat-dev, 24 `adamantium`, 5 `adamantium-port`, 1 `sim`,
+  1 vermont05. Reproduce it with `git shortlog -sne` and
   `git rev-list --count main ^basalt/main`; those numbers are what the commands printed on that date, not a
   figure to keep in sync by hand.
   Every upstream commit is still here under the author who wrote it, and merge commits are kept rather than
