@@ -113,7 +113,7 @@ opposite position: Blackwell-only paths are not carried, and the hardware it is 
 
 The list below is the short version of [0.3.4](docs/changelog/0.3.4.md), [0.3.5](docs/changelog/0.3.5.md) and
 [1.0.0-beta](docs/changelog/1.0.0-beta.md), the newest release and the first on this fork's own number. **The
-current tree is ahead of it**: 26 merged changes and 84 commits since that tag, listed in
+current tree is ahead of it**: 40 merged changes and 114 commits since that tag, listed in
 [changelog](docs/changelog/index.md), so a build from `main` is not what the release archives contain.
 
 **What 1.0.0-beta changed for a caller.** The console page was rebuilt, in three steps so each could be tested:
@@ -214,8 +214,8 @@ Two cards, any architecture, would close the quality gates that everything else 
 - [Adamant](https://github.com/nixcat-dev/adamant), by [nixcat-dev](https://github.com/nixcat-dev): the Ada port this
   project continues, and where the `sm_89` work comes from. Adamantium is its successor under a new name, not a
   replacement of its authorship.
-- Everyone the history names. At `main` on 2026-12-08: **2,943 commits by 174 authors**, of which **283** are
-  this line's own — 170 simiscoool-afk, 82 nixcat-dev, 24 `adamantium`, 5 `adamantium-port`, 1 `sim`,
+- Everyone the history names. At `main` on 2026-12-08: **2,973 commits by 174 authors**, of which **313** are
+  this line's own — 200 simiscoool-afk, 82 nixcat-dev, 24 `adamantium`, 5 `adamantium-port`, 1 `sim`,
   1 vermont05. Reproduce it with `git shortlog -sne` and
   `git rev-list --count main ^basalt/main`; those numbers are what the commands printed on that date, not a
   figure to keep in sync by hand.
