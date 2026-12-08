@@ -16,16 +16,33 @@ ALIGNMENT = 32
 _FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 
+def _need(buf: bytes, pos: int, n: int) -> None:
+    """`n` bytes have to be there.
+
+    Raised as `struct.error`, which is what `unpack_from` raises for a read past the end and what
+    `_read_header_prefix` already treats as "my window was too small, grow it and try again" - the distinction between
+    a header bigger than 8 MiB and a file that simply ends. Python's own answer to a slice past the end is a shorter
+    slice, not an error, and that is exactly how a truncated value used to look like a successful parse.
+    """
+    if pos + n > len(buf):
+        raise struct.error(f"GGUF metadata ends after {len(buf)} bytes, {n} asked for at {pos}")
+
+
 def _skip_value(buf: bytes, pos: int, vtype: int) -> int:
     if vtype in _FIXED:
+        _need(buf, pos, _FIXED[vtype])
         return pos + _FIXED[vtype]
     if vtype == 8:
+        _need(buf, pos, 8)
         (n,) = struct.unpack_from("<Q", buf, pos)
+        _need(buf, pos + 8, n)                      # the string itself, not only its length
         return pos + 8 + n
     if vtype == 9:
+        _need(buf, pos, 12)
         etype, count = struct.unpack_from("<IQ", buf, pos)
         pos += 12
         if etype in _FIXED:
+            _need(buf, pos, _FIXED[etype] * count)  # one check, so a wild count cannot spin the loop below
             return pos + _FIXED[etype] * count
         for _ in range(count):
             pos = _skip_value(buf, pos, etype)
@@ -43,9 +60,12 @@ def _kv_entries(buf: bytes):
     pos = 24
     for _ in range(n_kv):
         start = pos
+        _need(buf, pos, 8)
         (klen,) = struct.unpack_from("<Q", buf, pos)
+        _need(buf, pos + 8, klen)
         key = buf[pos + 8:pos + 8 + klen].decode("utf-8", "replace")
         pos += 8 + klen
+        _need(buf, pos, 4)
         (vtype,) = struct.unpack_from("<I", buf, pos)
         pos = _skip_value(buf, pos + 4, vtype)
         yield key, buf[start:pos]
@@ -69,7 +89,12 @@ def _read_header_prefix(path: str) -> bytes:
 
 def vocab_only_gguf(path: str) -> bytes | None:
     """The GGUF at `path` with its metadata only (no tensors, no split.* keys), or None when it has no tokenizer."""
-    buf = _read_header_prefix(path)
+    try:
+        buf = _read_header_prefix(path)
+    except struct.error as e:      # convert.py calls this and catches nothing, so a traceback over a source file
+        name = path.replace("\\", "/").rsplit("/", 1)[-1]      # would not be an error an operator can act on
+        raise ValueError(f"{name}: its GGUF metadata ends in the middle of a value, so it cannot be read ({e})") \
+            from e
     kept = [raw for key, raw in _kv_entries(buf) if not key.startswith("split.")]
     if not any(k == "tokenizer.ggml.tokens" for k, _ in _kv_entries(buf)):
         return None
