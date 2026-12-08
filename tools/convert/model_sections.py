@@ -702,9 +702,12 @@ def q8_0_values(raw: np.ndarray) -> np.ndarray:
 
 def _q6k_job(args):
     """One row range: its Q6_K bytes, and the largest distance between the Q8_0 values and the BF16 source in Q8_0 steps."""
-    pack, off, ne0, row0, rows, st_path, st_off, layout = args
+    name, pack, off, ne0, row0, rows, st_path, st_off, layout = args
     raw = np.fromfile(pack, dtype=np.uint8, count=rows * ne0 // 32 * 34, offset=off + row0 * ne0 // 32 * 34)
     q8 = q8_0_values(raw).reshape(rows, ne0)
+    if not np.isfinite(q8).all():
+        raise ConvertError(f"{name}: its Q8_0 values in {pathlib.Path(pack).name} are not finite "
+                           f"(rows {row0}-{row0 + rows - 1}) - the pack is corrupt, not the checkpoint")
     if st_path is None:
         return q6_k(q8), 0.0
     if layout is None:
@@ -717,6 +720,12 @@ def _q6k_job(args):
         else:
             u = mm[row0:row0 + rows][:, gdn_index(ne0, 0)]
     src = _bf16_to_f32(np.ascontiguousarray(u)).reshape(rows, ne0)
+    if not np.isfinite(src).all():
+        # Without this the comparison silently passes: the distance to a NaN is a NaN, `NaN > 1.05` is False, and
+        # `max(0.0, nan)` returns 0.0 - so a checkpoint holding a NaN wrote a pack and printed a maximum distance
+        # of 0.00 steps. The only trace was numpy's own RuntimeWarning on the divide below.
+        raise ConvertError(f"{name}: the BF16 checkpoint has non-finite values (rows {row0}-{row0 + rows - 1}); "
+                           f"a requant cannot match against them, and the pack would carry them silently")
     step = np.abs(src).reshape(-1, 32).max(axis=1) / 127.0
     err = np.abs(q8 - src).reshape(-1, 32).max(axis=1)
     return q6_k(src), float((err / np.maximum(step, 2e-5)).max())
@@ -758,12 +767,12 @@ class DenseQ6K:
         step = max(1, Q6K_VALUES_PER_JOB // ne0)
         src = self.plan[name]
         for r in range(0, ne1, step):
-            yield (pack, gguf_off + info["offset"], ne0, r, min(step, ne1 - r),
+            yield (name, pack, gguf_off + info["offset"], ne0, r, min(step, ne1 - r),
                    src[0] if src else None, src[1] if src else 0, self.layout.get(name))
 
     def chunks(self, name, info, pack, gguf_off, pool):
         for blob, worst in pool.imap(_q6k_job, self.jobs(name, info, pack, gguf_off), chunksize=1):
             self.worst = max(self.worst, worst)
-            if worst > 1.05:
+            if not (worst <= 1.05):      # not `worst > 1.05`: a NaN distance must fail closed, and `>` lets it through
                 raise ConvertError(f"{name}: the BF16 source is {worst:.2f} Q8_0 steps from the pack's copy")
             yield blob
