@@ -94,6 +94,17 @@ class Drain(unittest.TestCase):
         self.assertEqual(self.router.wait_for_drain(5.0), 0, "it woke when the reply left, not when the bound ran out")
         self.assertLess(time.monotonic() - t0, 1.0)
 
+    def test_a_second_press_cuts_the_drain_short(self):
+        """`abort` is the flag a second press sets: the drain stops waiting and reports -1, which is what makes the
+        stop say `forced`. Read rather than thrown, so the press cannot land where the stop has no handler."""
+        self.grant()
+        forced = threading.Event()
+        self.addCleanup(forced.set)
+        threading.Timer(0.2, forced.set).start()
+        t0 = time.monotonic()
+        self.assertEqual(self.router.wait_for_drain(10.0, abort=forced), -1, "the second press went unnoticed")
+        self.assertLess(time.monotonic() - t0, 2.0, "the wait ran on after the press")
+
     def test_a_running_reply_survives_the_drain_that_refuses_the_queued(self):
         """The invariant the whole change rests on: a stop turns new work away, it never cancels the running one."""
         running, queued = self.grant(), [Turn(self.svc, holds=False), Turn(self.svc, holds=False)]
@@ -187,6 +198,20 @@ class StopMidLoad(unittest.TestCase):
         self.svc.release.set()
         self.assertTrue(self.router.join_worker(10), "the worker outlived the load it was inside")
         self.assertFalse(self.router.worker.is_alive())
+
+    def test_a_second_press_stops_waiting_for_the_load_it_cut_short(self):
+        """`join_worker` reads the same flag the drain does, so the second press cuts this wait too - and it is
+        read rather than thrown, because an interrupt landing here would skip everything after it, the engine's
+        goodbye among them. `test_the_stop_waits_for_the_load_it_cut_short` is the case where nobody pressed twice."""
+        self.swapping()
+        self.router.stop()
+        forced = threading.Event()
+        self.addCleanup(forced.set)
+        threading.Timer(0.2, forced.set).start()
+        t0 = time.monotonic()
+        self.assertTrue(self.router.join_worker(10, abort=forced), "the second press went unnoticed")
+        self.assertLess(time.monotonic() - t0, 2.0, "the wait ran on after the press")
+        self.svc.release.set()
 
     def test_a_load_the_stop_ends_is_not_reported_as_a_model_that_failed_to_load(self):
         self.swapping()
