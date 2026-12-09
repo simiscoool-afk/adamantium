@@ -69,6 +69,14 @@ GET_ONLY_PATHS = frozenset({
 })
 # The console's own files: served by GET under these prefixes, so a POST to one is the same method mistake.
 GET_ONLY_PREFIXES = ("/fonts/", "/web/")
+# The POST routes that generate for one named model, and so are the only ones that consult `model`. A path that is not
+# one of these is not a route, and says so before any field is discussed: falling through instead answers a typo in the
+# URL with "model is required", because the invented empty body trips the model check on the way to the 404 below.
+# Exactly the routes the generation dispatch handles; serve/tests/test_wrong_method.py pins both lists against each
+# other, so adding a route to one and not the other fails a test.
+GENERATION_PATHS = frozenset({
+    "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/tokenize", "/detokenize",
+})
 TURN_POLL_S = 0.5                           # how soon a request waiting for its turn notices its client left
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
@@ -776,6 +784,11 @@ def make_handler(target: Service | Router):
                         self._json(200, router.vram(r))
                     except EngineDied as e:
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                    return
+                # The address is settled before the body is discussed: below this line every path is one of
+                # GENERATION_PATHS, so a refusal from here on is about a model or a field, never about the URL.
+                if path not in GENERATION_PATHS:
+                    self._json(404, {"error": {"message": "not found"}})
                     return
                 requested = req.get("model")
                 self.svc = router.shown() if requested is None and path in ("/tokenize", "/detokenize") \
