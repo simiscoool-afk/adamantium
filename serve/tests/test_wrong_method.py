@@ -257,6 +257,32 @@ class WrongMethod(Base):
         self.assertEqual(404, status, f"CONNECT on a non-route -> {status} {body[:60]!r}")
         self.assertNotIn("Allow:", head, "a path that is not a route has no method to offer")
 
+    def test_a_model_id_route_is_answered_as_a_read_only_route(self):
+        """`/v1/models/<id>` became a route in #106, so a third verb there names GET instead of calling it missing."""
+        for verb in self.OTHER_METHODS:
+            for path in ("/v1/models/A", "/models/A", "/models/B"):
+                with self.subTest(verb=verb, path=path):
+                    self.assert_method_refusal(verb, path, "GET")
+
+    def test_a_method_on_an_asset_prefix_names_get(self):
+        """The console's files are routes too: served by prefix, so a PUT is the same mistake as a POST."""
+        for verb in self.OTHER_METHODS:
+            for path in ASSETS:
+                with self.subTest(verb=verb, path=path):
+                    status, headers, parsed, raw = self.call(verb, path, {})
+                    self.assertEqual(405, status, f"{verb} {path} -> {status} {raw[:60]!r}")
+                    self.assertIn("GET", headers.get("Allow", ""), f"{verb} {path}: {headers}")
+
+    def test_the_control_routes_under_models_are_not_read_only(self):
+        """`/models/load` and `/models/unload` share that prefix and take a POST: a 405 here would break a control."""
+        for verb in self.OTHER_METHODS:
+            for path in ("/models/load", "/models/unload"):
+                with self.subTest(verb=verb, path=path):
+                    status, headers, parsed, raw = self.call(verb, path, {})
+                    self.assertEqual(405, status, f"{verb} {path} -> {status} {raw[:60]!r}")
+                    self.assertIn("POST", headers.get("Allow", ""),
+                                  f"{verb} {path} was told to use GET, but this route answers a POST: {headers}")
+
     def test_a_read_only_route_says_get(self):
         for verb in self.OTHER_METHODS:
             for path in self.GET_ROUTES:
