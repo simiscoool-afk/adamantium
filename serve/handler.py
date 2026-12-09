@@ -715,7 +715,11 @@ def make_handler(target: Service | Router):
                     self._end_request()
                 return
             try:
-                req = json.loads(self._body() or b"{}")
+                # A body of spaces differs from no body only in how the client sent it: neither can name a model, so
+                # neither should be answered with a complaint about a field or with the parser's own message. The
+                # refusal below is where an empty request is turned into the right sentence.
+                sent = self._body().strip()
+                req = json.loads(sent or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path.startswith("/v1/responses/"):        # nothing is stored
@@ -777,6 +781,10 @@ def make_handler(target: Service | Router):
                 self.svc = router.shown() if requested is None and path in ("/tokenize", "/detokenize") \
                     else router.service_for(requested)
                 if self.svc is None:
+                    if requested is None and not sent:
+                        # Nothing arrived, so nothing named a model: the body is what is missing, and that is a
+                        # different answer from a body that left the field out. Same refusal a body of `null` gets.
+                        raise ValueError("no request body: send a JSON object naming a model")
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):

@@ -32,7 +32,7 @@ the request comes from the server's own address, so a page loaded across the net
 
 | Status | What it means | `Retry-After` | Send it again? |
 |---|---|---|---|
-| 400 | the request itself: a body that is not JSON of the expected shape, a field of the wrong type, a field the server cannot honour (`n` above 1: the engine generates one sequence) | none | no — the same body fails again |
+| 400 | the request itself: no body at all, a body that is not JSON of the expected shape, a field of the wrong type, a field the server cannot honour (`n` above 1: the engine generates one sequence) | none | no — the same body fails again |
 | 401 | missing or wrong key | none | no — the key is the problem |
 | 403 | a `Host` or `Origin` the server will not answer, or a control sent from somewhere other than the server's own page | none | no |
 | 404 | no such path, or a model this server does not serve | none | no |
