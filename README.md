@@ -111,15 +111,23 @@ and it keeps nothing about your requests in memory unless you start it with `--a
 Upstream builds for Blackwell-class cards — every performance number it publishes is an RTX 5090. This fork takes the
 opposite position: Blackwell-only paths are not carried, and the hardware it is checked against is Ampere.
 
-The list below is the short version of [0.3.4](docs/changelog/0.3.4.md), [0.3.5](docs/changelog/0.3.5.md) and
-[1.0.0-beta](docs/changelog/1.0.0-beta.md), the newest release and the first on this fork's own number. **The
-current tree is ahead of it**: 40 merged changes and 114 commits since that tag, listed in
-[changelog](docs/changelog/index.md), so a build from `main` is not what the release archives contain.
+The list below is the short version of [0.3.4](docs/changelog/0.3.4.md), [0.3.5](docs/changelog/0.3.5.md),
+[1.0.0-beta](docs/changelog/1.0.0-beta.md) and [1.0.0-beta.2](docs/changelog/1.0.0-beta.2.md), the newest release;
+1.0.0-beta was the first on this fork's own number. **The current tree is ahead of it** by whatever
+`git log --oneline v1.0.0-beta.2..main` prints, listed in [changelog](docs/changelog/index.md), so a build from
+`main` is not exactly what the release archives contain.
 
 **What 1.0.0-beta changed for a caller.** The console page was rebuilt, in three steps so each could be tested:
 two Server-Sent Events feeds (`/api/state/stream`, `/api/logs/stream`) sharing one state frame so the panels
 cannot disagree with each other, then lifetime counters, then pricing (`POST /api/pricing`,
 `POST /api/totals-reset`). Its own page is the account.
+
+**What 1.0.0-beta.2 changed for a caller.** Answers that pointed at the wrong thing now point at the right one: a
+wrong HTTP verb says **405** and names the verb the route wants, `max_tokens` refuses a wrong type instead of
+silently capping or dropping the connection, a failed swap reports only its failure, and a stop starts no engine
+after it. The CLI honours `--seed` and `--temperature`, `/slots` carries the engine's own console tally, `/metrics`
+reports clocks and the power limit that explain a slow period, and `convert --dry-run` no longer writes a pack in
+the three modes that used to ignore it.
 
 **What a client is told when something goes wrong.** A wrong API key, a refused `Host` or a body the server will not
 parse now arrives as *that* answer rather than a generic 500; `content` is a string again, with `null` kept for the one
