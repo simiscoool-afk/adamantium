@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import unittest
 
 from serve.tests.test_router import ROUTES, Base
@@ -108,12 +109,56 @@ class WrongMethod(Base):
 
     # ------------------------------------------------------------------ what must NOT change
     def test_an_unknown_path_is_still_404_under_both_methods(self):
-        """405 is only for a route that exists. A typo in the URL stays a 404, or every 404 becomes a guess."""
+        """405 is only for a route that exists. A typo in the URL stays a 404, or every 404 becomes a guess.
+
+        The status was never the interesting half. A POST to `/not-a-route` answered 404 with
+        `{"param": "model", "code": "model_not_found", "message": "model is required"}` - the right number from the
+        wrong reason, which a status-only assertion accepts. A client that typo'd its base URL is told to go look for
+        a model, so the body is what this checks.
+        """
         for method in ("GET", "POST"):
             for path in ("/v1/not-a-route", "/not-a-route", "/v1/models/a/model/path", "/metrics/extra"):
                 with self.subTest(method=method, path=path):
-                    status, _, _, raw = self.call(method, path, {} if method == "POST" else None)
+                    status, _, parsed, raw = self.call(method, path, {} if method == "POST" else None)
                     self.assertEqual(404, status, f"{method} {path} -> {status} {raw[:60]!r}")
+                    self.assertIsNotNone(parsed, f"{method} {path} answered a body json.loads cannot read: {raw[:60]!r}")
+                    msg = parsed["error"]["message"]
+                    self.assertEqual("not found", msg,
+                                     f"{method} {path} is not a route; the answer should say so, not: {msg!r}")
+                    self.assertNotIn("model", json.dumps(parsed["error"]).lower(),
+                                     f"{method} {path} talks about a model although the path is what is missing")
+
+    def test_every_route_that_generates_is_not_answered_as_a_missing_path(self):
+        """The pin for the set the path check uses: a route that generates must not fall into the 404.
+
+        The list is written out here rather than imported from `serve/handler.py` on purpose - if it were derived from
+        the same constant the server consults, dropping a route from that constant would move the goalposts and this
+        test would follow it. Each route is probed and may refuse the body, but may not say the address is unknown.
+
+        What it cannot catch is a route added to the dispatch and to neither list. Nothing derived from the handler
+        could either; the value is that a new route has to appear here to be tested at all, which makes the omission
+        visible in review instead of silent at runtime.
+        """
+        probes = (("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}),
+                  ("/v1/messages", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}),
+                  ("/v1/messages/count_tokens", {"messages": [{"role": "user", "content": "hi"}]}),
+                  ("/v1/responses", {"input": "hi"}),
+                  ("/tokenize", {"text": "hi"}),
+                  ("/detokenize", {"tokens": [1, 2]}))
+        for path, body in probes:
+            with self.subTest(path=path):
+                _, _, parsed, raw = self.call("POST", path, body)
+                self.assertIsNotNone(parsed, f"{path} answered a body json.loads cannot read: {raw[:60]!r}")
+                msg = (parsed.get("error") or {}).get("message", "")
+                # These probes name no model, so a refusal is expected - about the model or a field. What may never
+                # come back is the sentence reserved for an address this server does not have.
+                self.assertNotEqual("not found", msg, f"{path} is a route; refused as a missing path: {raw[:70]!r}")
+
+    def test_a_wrong_verb_on_a_generation_route_is_answered_before_any_body_complaint(self):
+        """`GET /v1/chat/completions` with no body is a method mistake, not a body mistake: 405 wins over 400."""
+        status, headers, parsed, raw = self.call("GET", "/v1/chat/completions", None)
+        self.assertEqual(405, status, f"{raw[:60]!r}")
+        self.assertIn("POST", headers.get("Allow", ""))
 
     def test_each_route_still_answers_the_method_it_wants(self):
         """The tables sit in front of real traffic; prove they did not start refusing the call that works."""
@@ -149,6 +194,107 @@ class WrongMethod(Base):
                     self.assertEqual(204, r.status, "a browser preflight stopped working")
             finally:
                 c.close()
+
+
+
+    # ------------------------------------------------------------------ the methods nobody implements
+    # RFC 9110's other registered methods are real methods this handler does not implement. http.server dispatches on
+    # the method name, so an undefined do_<METHOD> reaches its fallback of 501 with an HTML page; a JSON client cannot
+    # read that, and 501 blames the server for a request that used a method the path never answered. The path decides
+    # the honest reply, not the verb: a route says which verb it takes (405 + Allow), and an address that is not a
+    # route stays a 404 rather than claiming to be one. A method outside the registry keeps http.server's 501, which
+    # is true - no path here implements it.
+    # CONNECT is absent: http.client treats it as tunnel establishment and will not carry a check for it, so it
+    # has its own test over a raw socket below.
+    OTHER_METHODS = ("PUT", "DELETE", "PATCH", "TRACE")
+    POST_ROUTES = ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/tokenize", "/load")
+    GET_ROUTES = ("/health", "/metrics", "/props", "/v1/models")
+
+    def test_a_post_route_says_which_method_it_answers(self):
+        for verb in self.OTHER_METHODS:
+            for path in self.POST_ROUTES:
+                with self.subTest(verb=verb, path=path):
+                    self.assert_method_refusal(verb, path, "POST")
+
+    def raw(self, method, path):
+        """One request line over a socket, and the bytes that came back.
+
+        `http.client` cannot drive a CONNECT check: it treats the method as tunnel establishment, so a real 405 comes
+        back as an empty response - which is what failed on Windows while Linux passed. The server's answer is fine;
+        the client refuses to read it, so the test reads the socket itself.
+        """
+        with socket.create_connection(("127.0.0.1", self.port), timeout=20) as s:
+            s.sendall(f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                      f"Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+            data = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        head, _, body = data.partition(b"\r\n\r\n")
+        lines = head.split(b"\r\n")
+        status = int(lines[0].split(b" ")[1]) if lines and b" " in lines[0] else 0
+        return status, head.decode(errors="replace"), body
+
+    def assert_raw_refusal(self, verb, path, wanted):
+        status, head, body = self.raw(verb, path)
+        self.assertEqual(405, status, f"{verb} {path} -> {status} {body[:60]!r}")
+        self.assertIn(f"Allow: {wanted}, OPTIONS", head.replace("\r\n", "\n"),
+                      f"{verb} {path} refused the method without saying what to use: {head!r}")
+        self.assertIn("application/json", head, f"{verb} {path} did not answer JSON")
+        self.assertIn(wanted, json.loads(body.decode())["error"]["message"])
+
+    def test_connect_is_refused_as_a_method_a_proxy_only_route_would_take(self):
+        """CONNECT is the one registered method `http.client` will not carry a check for, so it gets its own."""
+        for path in self.POST_ROUTES:
+            with self.subTest(path=path):
+                self.assert_raw_refusal("CONNECT", path, "POST")
+        for path in self.GET_ROUTES:
+            with self.subTest(path=path):
+                self.assert_raw_refusal("CONNECT", path, "GET")
+        status, head, body = self.raw("CONNECT", "/no/such/path")
+        self.assertEqual(404, status, f"CONNECT on a non-route -> {status} {body[:60]!r}")
+        self.assertNotIn("Allow:", head, "a path that is not a route has no method to offer")
+
+    def test_a_read_only_route_says_get(self):
+        for verb in self.OTHER_METHODS:
+            for path in self.GET_ROUTES:
+                with self.subTest(verb=verb, path=path):
+                    self.assert_method_refusal(verb, path, "GET")
+
+    def test_the_refusal_names_the_method_the_client_actually_sent(self):
+        """"answers a POST, not a GET" would be a sentence about some other request.
+
+        The client sent a PUT; a log line that says the route wants POST but names GET as the mistake leaves the
+        reader to work out which of the two the server was actually asked for.
+        """
+        for verb in self.OTHER_METHODS:
+            with self.subTest(verb=verb):
+                parsed = self.assert_method_refusal(verb, "/v1/chat/completions", "POST")
+                self.assertIn(verb, parsed["error"]["message"],
+                              f"the refusal does not name {verb}, the method that was sent")
+
+    def test_the_answer_is_json_and_never_an_html_page(self):
+        for verb in self.OTHER_METHODS:
+            for path in ("/v1/chat/completions", "/metrics", "/no/such/path"):
+                with self.subTest(verb=verb, path=path):
+                    status, headers, parsed, raw = self.call(verb, path, {})
+                    self.assertIsNotNone(parsed, f"{verb} {path} sent a body json.loads cannot read: {raw[:80]!r}")
+                    self.assertEqual("application/json", headers.get("Content-Type"),
+                                     f"{verb} {path} answered {headers.get('Content-Type')!r}")
+                    self.assertNotIn(b"<html", raw.lower(), "an HTML error page is not an API answer")
+
+    def test_a_method_on_an_address_that_is_not_a_route_stays_a_404(self):
+        """405 would assert the path is a route. For one that is not, 404 is the honest answer and it offers no verb."""
+        for verb in self.OTHER_METHODS:
+            with self.subTest(verb=verb):
+                status, headers, parsed, raw = self.call(verb, "/no/such/path", {})
+                self.assertEqual(404, status, f"{verb} -> {status} {raw[:60]!r}")
+                self.assertNotIn("Allow", headers, "a path that is not a route has no method to offer")
+                self.assertEqual("not found", parsed["error"]["message"])
+
+
 
 
 class WrongMethodBehindAKey(unittest.TestCase):
@@ -216,6 +362,13 @@ class WrongMethodBehindAKey(unittest.TestCase):
         """
         self.assertEqual(405, self.status("GET", "/tokenize"))
         self.assertEqual(401, self.status("POST", "/tokenize"))
+
+
+    def test_a_method_that_is_not_implemented_is_answered_by_key_first(self):
+        """The same order as `do_POST`: a request this server will not serve at all does not start by being told
+        which routes exist, and with a key the answer is the method refusal rather than a 501."""
+        self.assertEqual(401, self.status("PUT", "/v1/chat/completions"))
+        self.assertEqual(405, self.status("PUT", "/v1/chat/completions", key="test-key"))
 
 
 if __name__ == "__main__":

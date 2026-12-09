@@ -32,7 +32,7 @@ the request comes from the server's own address, so a page loaded across the net
 
 | Status | What it means | `Retry-After` | Send it again? |
 |---|---|---|---|
-| 400 | the request itself: a body that is not JSON of the expected shape, a field of the wrong type, a field the server cannot honour (`n` above 1: the engine generates one sequence) | none | no — the same body fails again |
+| 400 | the request itself: no body at all, a body that is not JSON of the expected shape, a field of the wrong type, a field the server cannot honour (`n` above 1: the engine generates one sequence) | none | no — the same body fails again |
 | 401 | missing or wrong key | none | no — the key is the problem |
 | 403 | a `Host` or `Origin` the server will not answer, or a control sent from somewhere other than the server's own page | none | no |
 | 404 | no such path, or a model this server does not serve | none | no |
@@ -42,10 +42,13 @@ the request comes from the server's own address, so a page loaded across the net
 | 415 | a control request, or (with no `--api-key`) a request from a web page, without `Content-Type: application/json` | none | no — send JSON |
 | 503 | the server could not answer this one | see below | usually yes |
 | 500 | the engine failed on a request it accepted | none | the next request restarts it |
+| 501 | a method outside the registry (`PROPFIND`, `MKCOL`): this server implements no path under it | none | no |
 
 A 405 means the address is right and the verb is not — `GET /v1/chat/completions`, or `POST /metrics`. The answer names
 the path, names the method that works, and repeats it in `Allow`, so a client can correct the call instead of guessing
-whether the URL was wrong at all.
+whether the URL was wrong at all. The same answer covers a method this server does not implement anywhere —
+`PUT /v1/chat/completions`, `DELETE /metrics` — because there the address is still right and the verb is still the
+mistake. What is not a route stays a 404 under every method: a 405 would claim it is one.
 
 `Retry-After` arrives only on the refusals that will read the same way if asked again, and its value is how long
 the server expects to be in that state:
