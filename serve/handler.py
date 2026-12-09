@@ -307,6 +307,43 @@ def make_handler(target: Service | Router):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        # RFC 9110 registers methods beyond the four this server implements. http.server dispatches on the method name,
+        # so an undefined do_<METHOD> reaches its fallback: 501 with an HTML page. That answers a client's mistake by
+        # blaming the server, in a body the client's JSON parser cannot read.
+        def do_PUT(self):
+            self._unimplemented_verb()
+
+        def do_DELETE(self):
+            self._unimplemented_verb()
+
+        def do_PATCH(self):
+            self._unimplemented_verb()
+
+        def do_TRACE(self):
+            self._unimplemented_verb()
+
+        def do_CONNECT(self):
+            self._unimplemented_verb()
+
+        def _unimplemented_verb(self) -> None:
+            """The registered methods this server does not implement, answered the way its API answers anything else.
+
+            The path decides the reply, not the verb: a route says which method it takes (405, with `Allow`), and an
+            address that is not a route stays a 404 instead of claiming to be one. A method outside the registry keeps
+            http.server's 501, which is true - no path here implements it.
+
+            The key is asked for first, as `do_POST` asks for it: a request this server will not serve at all should
+            not start by learning which routes exist.
+            """
+            if not self._authorized():
+                return
+            path = request_path(self.path)
+            if path in POST_ONLY_PATHS:
+                return self._method_refusal(path, "POST", sent=self.command)
+            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES):
+                return self._method_refusal(path, "GET", sent=self.command)
+            self._json(404, {"error": {"message": "not found"}})
+
         def _stream_error(self, obj) -> None:
             """An error after the stream's headers went out (a request that waited for a swap), in the API's own form."""
             path = request_path(self.path)
@@ -369,7 +406,7 @@ def make_handler(target: Service | Router):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _method_refusal(self, path, wanted: str) -> None:
+        def _method_refusal(self, path, wanted: str, sent: str | None = None) -> None:
             """405 for a route that exists and does not take this verb.
 
             `Allow` is the point of the answer rather than decoration for it: the server answers OPTIONS for every path
@@ -377,13 +414,17 @@ def make_handler(target: Service | Router):
             message repeats the path the client sent and the method that works, because a log line that only says
             "not allowed" sends the reader to the wrong file.
 
+            `sent` is the method the client actually used. It defaults to the one verb this path does not answer, which
+            is the case do_GET and do_POST each meet; a third verb has to be named itself, or the refusal describes a
+            request nobody sent.
+
             Upstream answers the GET half the same way (`28f09695`, #1220).
             """
             other = "GET" if wanted == "POST" else "POST"
             # request_path strips the trailing slash, so the console page's route is the empty string; a message that
             # began with a space would be no use to whoever reads it in a log.
             shown = path or "/"
-            self._json(405, {"error": {"message": f"{shown} answers a {wanted}, not a {other}"}},
+            self._json(405, {"error": {"message": f"{shown} answers a {wanted}, not a {sent or other}"}},
                        allow=f"{wanted}, OPTIONS")
 
         def _died(self, e) -> str:

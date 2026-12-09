@@ -151,6 +151,64 @@ class WrongMethod(Base):
                 c.close()
 
 
+
+    # ------------------------------------------------------------------ the methods nobody implements
+    # RFC 9110's other registered methods are real methods this handler does not implement. http.server dispatches on
+    # the method name, so an undefined do_<METHOD> reaches its fallback of 501 with an HTML page; a JSON client cannot
+    # read that, and 501 blames the server for a request that used a method the path never answered. The path decides
+    # the honest reply, not the verb: a route says which verb it takes (405 + Allow), and an address that is not a
+    # route stays a 404 rather than claiming to be one. A method outside the registry keeps http.server's 501, which
+    # is true - no path here implements it.
+    OTHER_METHODS = ("PUT", "DELETE", "PATCH", "TRACE", "CONNECT")
+    POST_ROUTES = ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/tokenize", "/load")
+    GET_ROUTES = ("/health", "/metrics", "/props", "/v1/models")
+
+    def test_a_post_route_says_which_method_it_answers(self):
+        for verb in self.OTHER_METHODS:
+            for path in self.POST_ROUTES:
+                with self.subTest(verb=verb, path=path):
+                    self.assert_method_refusal(verb, path, "POST")
+
+    def test_a_read_only_route_says_get(self):
+        for verb in self.OTHER_METHODS:
+            for path in self.GET_ROUTES:
+                with self.subTest(verb=verb, path=path):
+                    self.assert_method_refusal(verb, path, "GET")
+
+    def test_the_refusal_names_the_method_the_client_actually_sent(self):
+        """"answers a POST, not a GET" would be a sentence about some other request.
+
+        The client sent a PUT; a log line that says the route wants POST but names GET as the mistake leaves the
+        reader to work out which of the two the server was actually asked for.
+        """
+        for verb in self.OTHER_METHODS:
+            with self.subTest(verb=verb):
+                parsed = self.assert_method_refusal(verb, "/v1/chat/completions", "POST")
+                self.assertIn(verb, parsed["error"]["message"],
+                              f"the refusal does not name {verb}, the method that was sent")
+
+    def test_the_answer_is_json_and_never_an_html_page(self):
+        for verb in self.OTHER_METHODS:
+            for path in ("/v1/chat/completions", "/metrics", "/no/such/path"):
+                with self.subTest(verb=verb, path=path):
+                    status, headers, parsed, raw = self.call(verb, path, {})
+                    self.assertIsNotNone(parsed, f"{verb} {path} sent a body json.loads cannot read: {raw[:80]!r}")
+                    self.assertEqual("application/json", headers.get("Content-Type"),
+                                     f"{verb} {path} answered {headers.get('Content-Type')!r}")
+                    self.assertNotIn(b"<html", raw.lower(), "an HTML error page is not an API answer")
+
+    def test_a_method_on_an_address_that_is_not_a_route_stays_a_404(self):
+        """405 would assert the path is a route. For one that is not, 404 is the honest answer and it offers no verb."""
+        for verb in self.OTHER_METHODS:
+            with self.subTest(verb=verb):
+                status, headers, parsed, raw = self.call(verb, "/no/such/path", {})
+                self.assertEqual(404, status, f"{verb} -> {status} {raw[:60]!r}")
+                self.assertNotIn("Allow", headers, "a path that is not a route has no method to offer")
+                self.assertEqual("not found", parsed["error"]["message"])
+
+
+
+
 class WrongMethodBehindAKey(unittest.TestCase):
     """The key is asked for before the method is discussed, on routes that want one."""
 
@@ -216,6 +274,13 @@ class WrongMethodBehindAKey(unittest.TestCase):
         """
         self.assertEqual(405, self.status("GET", "/tokenize"))
         self.assertEqual(401, self.status("POST", "/tokenize"))
+
+
+    def test_a_method_that_is_not_implemented_is_answered_by_key_first(self):
+        """The same order as `do_POST`: a request this server will not serve at all does not start by being told
+        which routes exist, and with a key the answer is the method refusal rather than a 501."""
+        self.assertEqual(401, self.status("PUT", "/v1/chat/completions"))
+        self.assertEqual(405, self.status("PUT", "/v1/chat/completions", key="test-key"))
 
 
 if __name__ == "__main__":
