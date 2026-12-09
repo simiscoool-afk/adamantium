@@ -1528,6 +1528,16 @@ if(BUILD_TESTING)
   # seconds says so instead of riding the suite's 300s timeout alongside the thread-timing tests that need it.
   set_tests_properties(alloc_check_test PROPERTIES TIMEOUT 30)
 
+  # The console's per-slot counts and the XMAP line's formatter, with no GPU in sight: the tally is host-side
+  # arithmetic over figures a decode window already carries, so the lines' shape and their half-second cadence are
+  # checkable on any runner. Upstream ships this test with a section for its expert map's own sample; that header is
+  # not in this fork, so only the formatter half of XMAP is covered here (see the test's header comment).
+  add_executable(console_stats_test tests/program/console_stats_test.cpp)
+  target_include_directories(console_stats_test PRIVATE src/program/serve include)
+  target_link_libraries(console_stats_test PRIVATE warnings)
+  basalt_cpu_test(NAME console_stats_test COMMAND console_stats_test)
+  set_tests_properties(console_stats_test PROPERTIES TIMEOUT 60)
+
   # Both programs test a Linux-only surface: the cgroup quota files and the Linux affinity backend's headers.
   # Neither exists on Windows, so neither is built or run there.
   if(NOT WIN32)
