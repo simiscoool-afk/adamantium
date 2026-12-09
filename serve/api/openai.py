@@ -1,5 +1,11 @@
 """OpenAI's chat completion surface: a request field only this API has, the chunks, and their non-streaming
-collection."""
+collection.
+
+`stream_options.include_usage` ends a stream with OpenAI's usage-only chunk - empty `choices`, the counts - and leaves
+the finish chunk's `usage` null. A request without it keeps the counts on its finish chunk, where OpenAI sends none at
+all: this server's own console page and request monitor read them off the stream, so dropping them for a plain request
+would cost the server its instrumentation to match a document.
+"""
 from __future__ import annotations
 
 import json
@@ -20,7 +26,25 @@ def checked_n(req: dict) -> None:
         raise ValueError(f"n: only 1 choice per request, not {n!r}")
 
 
-def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None, live=None):
+def checked_stream_options(req: dict) -> bool:
+    """`stream_options.include_usage`: True when the stream should end with the usage-only chunk. Absent or null is
+    False. Other keys inside it are OpenAI's own and are ignored; a value of the wrong type is a 400 asked for before
+    the stream opens, because silently ignoring it leaves a client asking for counts it never receives."""
+    options = req.get("stream_options")
+    if options is None:
+        return False
+    if not isinstance(options, dict):
+        raise ValueError("stream_options: expected an object")
+    usage = options.get("include_usage")
+    if usage is None:
+        return False
+    if not isinstance(usage, bool):
+        raise ValueError(f"stream_options.include_usage: expected a boolean, not {usage!r}")
+    return usage
+
+
+def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None, live=None,
+                  include_usage: bool = False):
     cid, created = live.id if live else "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
     model = svc.model
 
@@ -83,13 +107,17 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             whole = calls and streamed.keys() <= finished
             finish = "tool_calls" if whole and x["finish"] == "stop" else {"cancel": "stop"}.get(x["finish"], x["finish"])
             last = chunk({}, finish)
-            last["usage"] = {"prompt_tokens": len(ids), "completion_tokens": x["completion_tokens"],
-                             "total_tokens": len(ids) + x["completion_tokens"],
-                             # prompt tokens served from the conversation cache
-                             "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))}}
+            usage = {"prompt_tokens": len(ids), "completion_tokens": x["completion_tokens"],
+                     "total_tokens": len(ids) + x["completion_tokens"],
+                     # prompt tokens served from the conversation cache
+                     "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))}}
+            last["usage"] = None if include_usage else usage
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
             yield last
+            if include_usage:                           # OpenAI's shape: the counts in a chunk of their own, last
+                yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
+                       "choices": [], "usage": usage}
 
 
 def _is_json(text: str) -> bool:
@@ -104,8 +132,12 @@ def openai_collect(chunks) -> dict:
     content, reasoning, by_index, last = [], [], {}, None
     lps = None                                     # the tokens' logprobs, when the request asked
     lps_reasoning, lps_tools = [], {}
+    usage = None                                   # `include_usage` puts the counts in a chunk with no choice in it
     for c in chunks:
         if c is None:                              # a heartbeat
+            continue
+        if not c.get("choices"):                   # the usage-only chunk: read its counts, keep looking for the finish
+            usage = c.get("usage") or usage
             continue
         if "logprobs" in c["choices"][0]:
             part = c["choices"][0]["logprobs"]
@@ -139,7 +171,7 @@ def openai_collect(chunks) -> dict:
     out = {"id": last["id"], "object": "chat.completion", "created": last["created"], "model": last["model"],
            "choices": [{"index": 0, "message": msg, "finish_reason": last["choices"][0]["finish_reason"],
                         **({"logprobs": logprobs_part(lps, lps_reasoning, lps_tools)} if lps is not None else {})}],
-           "usage": last["usage"]}
+           "usage": usage or last.get("usage")}
     if last.get("timings"):
         out["timings"] = last["timings"]
     return out
