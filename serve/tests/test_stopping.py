@@ -80,6 +80,41 @@ class Stopping(unittest.TestCase):
         self.assertIn("[server] stopped", out)
         self.assertNotIn("Traceback", out)
 
+    @unittest.skipIf(os.name == "nt", "signals between processes")
+    def test_a_term_while_starting_up_finishes_the_stop(self):
+        """A stop asked for before the wait loop still runs `shutdown()` rather than dying where it stands.
+
+        The handlers go in tens of lines above the block that catches their `KeyboardInterrupt`, so a *first*
+        `SIGTERM` landing in that stretch - after `[server] ready`, while the addresses are being printed - meets
+        nothing: the process leaves by the signal (-2), `shutdown()` never runs, and the engine keeps the cards.
+        `--host 0.0.0.0` is part of the test, not decoration: that stretch resolves and prints the LAN addresses, so
+        on loopback the window is microseconds and here it is milliseconds. The presses that follow cover the rest
+        of the start-up, and change nothing: one claim is taken, so later signals only shorten a stop, never raise.
+        """
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        p = subprocess.Popen([sys.executable, "-m", "serve.server", "--mock-engine", "--host", "0.0.0.0",
+                              "--port", str(port)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+        try:
+            for line in p.stdout:
+                if "[server] ready" in line:
+                    break
+            p.send_signal(signal.SIGTERM)
+            for _ in range(20):
+                try:
+                    p.send_signal(signal.SIGTERM)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.002)
+            out, _ = p.communicate(timeout=30)
+        finally:
+            p.kill()
+        self.assertEqual(p.returncode, 0, out[-700:])
+        self.assertIn("[server] stopped", out, "the stop was abandoned, so the engine never got its goodbye")
+        self.assertNotIn("Traceback", out)
+
     def stop_under_ctrl_c(self, first, repeats: int = 25) -> tuple[int, str]:
         """Start the mock server, ask for a stop with `first`, then press Ctrl+C `repeats` times while it works.
 
@@ -112,10 +147,9 @@ class Stopping(unittest.TestCase):
     def test_a_ctrl_c_during_a_stop_does_not_abandon_it(self):
         """A stop already begun has to finish, whatever arrives while it runs.
 
-        Ctrl+C is not in the signals the first handler ignores, so it reaches the stop as a second
-        `KeyboardInterrupt` - and one raised inside the `except KeyboardInterrupt:` block that runs the stop is
-        not caught there. It escapes `main()`, so `shutdown()` never runs: no goodbye to the engine, which is
-        what the stop exists to send, and the process leaves by the signal (-2) instead of 0.
+        Ctrl+C shares the handler and the claim with the service stop, so a press after the first cannot raise: it
+        sets `forced` and returns. What the burst has to leave untouched is the stop itself - every wait and every
+        closer in it - and the exit status: 0 with the goodbye printed, not a process that left by signal.
         """
         rc, out = self.stop_under_ctrl_c(signal.SIGTERM)
         self.assertEqual(rc, 0, out[-500:])
@@ -126,8 +160,9 @@ class Stopping(unittest.TestCase):
     def test_repeated_ctrl_c_leaves_the_way_the_stop_asked(self):
         """The same, entered by Ctrl+C rather than a service stop.
 
-        The first press has the interpreter's own disposition, so nothing has ignored anything when it raises -
-        the second press therefore lands in a stop with every stop signal still armed.
+        The first press takes the claim in the handler, exactly as a service stop does, so the presses after it
+        shorten the stop rather than raising. Read alongside the test above, it says the stop's shape does not
+        depend on which of the signals asked for it.
         """
         rc, out = self.stop_under_ctrl_c(signal.SIGINT)
         self.assertEqual(rc, 0, out[-500:])
