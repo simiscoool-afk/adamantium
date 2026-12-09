@@ -221,9 +221,14 @@ Two cards, any architecture, would close the quality gates that everything else 
   figure to keep in sync by hand.
   Every upstream commit is still here under the author who wrote it, and merge commits are kept rather than
   squashed away. GitHub's contributor strip beside this README is generated from that history; nothing here
-  rewrites or drops it, because a fork's first debt is to the commits it was built on. This repository is also
-  deliberately **not** detached from the network it came from: detaching is what would make that strip forget
-  the people above.
+  rewrites or drops it, because a fork's first debt is to the commits it was built on. The history is also what
+  to check rather than the page: `git merge-base --is-ancestor adamant/main HEAD` says it in one command.
+
+  This repository left its fork network on 2026-12-09, so GitHub no longer shows a `forked from` strip above
+  it. The reason is search, not lineage: GitHub keeps forks out of its default repository search, so this
+  project could not be found by name while it was attached. What the trade costs is the strip and the
+  **Sync fork** button; `git fetch adamant` and `git fetch basalt` still work, and the network cannot be
+  rejoined.
 - [Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next): the model. The packs are under the [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE), not Basalt's MIT license.
 - [unsloth](https://huggingface.co/unsloth): the UD and Q8_0 GGUFs the packs are built from.
 - IST Austria DAS Lab: the GSQ-RCO quants; please cite [GSQ](https://arxiv.org/abs/2604.18556) and [RCO](https://arxiv.org/abs/2605.00649).
