@@ -104,6 +104,24 @@ class AnswerNowServer(unittest.TestCase):
         code, _, b = self.request("/v1/answer_now", body or {}, headers)
         return code, b
 
+    def hold_thinking_at(self, position: int = 40) -> threading.Event:
+        """Park the mock inside its thinking at token `position`; set the returned event to let it go.
+
+        `thinking.wait()` says the reply was thinking at some point, which is not what these tests then assert. Under
+        load the scheduler can wake the test long after the event was set - by then the mock has answered and
+        `answer_now` correctly replies 409 finished, which is the race #87 measured. Blocking the per-token hook is
+        the difference between "it was thinking" and "it is thinking now": the assertion stops being a guess.
+        """
+        go = threading.Event()
+
+        def hook(k: int) -> None:
+            if k == position and not go.is_set():
+                go.wait(10)          # the test releases it; the timeout keeps a failing test from hanging the run
+
+        self.engine.hook = hook
+        self.addCleanup(go.set)
+        self.addCleanup(setattr, self.engine, "hook", None)
+        return go
     def chat_body(self, path, stream):
         msgs = [{"role": "user", "content": "2+2?"}]
         if path == "/v1/responses":
@@ -161,11 +179,13 @@ class AnswerNowServer(unittest.TestCase):
             for stream in (False, True):
                 with self.subTest(path=path, stream=stream):
                     self.engine.thinking.clear()
+                    go = self.hold_thinking_at()
                     th, out = self.in_background(lambda: self.request(path, self.chat_body(path, stream),
                                                                       {"x-session-id": "s1"}))
                     self.assertTrue(self.engine.thinking.wait(10))
                     code, b = self.answer_now(headers={"x-session-id": "s1"})
                     self.assertEqual((code, b["state"], b["object"]), (200, "thinking", "answer_now"), b)
+                    go.set()
                     th.join(30)
                     code, headers, reply = out["r"]
                     self.assertEqual(code, 200)
@@ -176,6 +196,7 @@ class AnswerNowServer(unittest.TestCase):
         for path in ("/v1/chat/completions", "/v1/messages"):
             with self.subTest(path=path):
                 self.engine.thinking.clear()
+                go = self.hold_thinking_at()
                 req = urllib.request.Request(self.base + path, data=json.dumps(self.chat_body(path, True)).encode(),
                                              headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=30) as r:
@@ -183,18 +204,21 @@ class AnswerNowServer(unittest.TestCase):
                     self.assertTrue(self.engine.thinking.wait(10))
                     code, b = self.answer_now({"request_id": rid})
                     self.assertEqual((code, b["request_id"], b["state"]), (200, rid, "thinking"), b)
+                    go.set()
                     raw = r.read().decode()
                 self.check_closed(path, True, raw, rid)
                 self.assertTrue(rid.startswith("chatcmpl-" if "chat" in path else "msg_"))
 
     def test_by_the_clients_request_id(self):
         self.engine.thinking.clear()
+        go = self.hold_thinking_at()
         th, out = self.in_background(lambda: self.request("/v1/chat/completions",
                                                           self.chat_body("/v1/chat/completions", False),
                                                           {"x-client-request-id": "quecto-7"}))
         self.assertTrue(self.engine.thinking.wait(10))
         code, b = self.answer_now({"request_id": "quecto-7"})
         self.assertEqual(code, 200, b)
+        go.set()
         th.join(30)
         self.check_closed("/v1/chat/completions", False, out["r"][2], b["request_id"])
         code, b = self.answer_now({"request_id": "quecto-7"})       # afterwards: finished
@@ -280,6 +304,7 @@ class AnswerNowBatchSlots(AnswerNowServer):
 
     def test_only_the_named_request_closes(self):
         self.engine.thinking.clear()
+        go = self.hold_thinking_at()
         path = "/v1/chat/completions"
         a, out_a = self.in_background(lambda: self.request(path, self.chat_body(path, False), {"x-session-id": "a"}))
         b, out_b = self.in_background(lambda: self.request(path, self.chat_body(path, False), {"x-session-id": "b"}))
@@ -287,6 +312,7 @@ class AnswerNowBatchSlots(AnswerNowServer):
         time.sleep(0.05)
         code, r = self.answer_now(headers={"x-session-id": "a"})
         self.assertEqual(code, 200, r)
+        go.set()
         a.join(30)
         b.join(30)
         reasoning, answer = self.texts(path, False, out_a["r"][2])
