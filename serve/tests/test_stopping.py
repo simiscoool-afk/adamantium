@@ -84,33 +84,40 @@ class Stopping(unittest.TestCase):
     def test_a_term_while_starting_up_finishes_the_stop(self):
         """A stop asked for before the wait loop still runs `shutdown()` rather than dying where it stands.
 
-        The handlers go in tens of lines above the block that catches their `KeyboardInterrupt`, so a *first*
+        The handlers went in tens of lines above the block that catches their `KeyboardInterrupt`, so a *first*
         `SIGTERM` landing in that stretch - after `[server] ready`, while the addresses are being printed - meets
-        nothing: the process leaves by the signal (-2), `shutdown()` never runs, and the engine keeps the cards.
-        `--host 0.0.0.0` is part of the test, not decoration: that stretch resolves and prints the LAN addresses, so
-        on loopback the window is microseconds and here it is milliseconds. The presses that follow cover the rest
-        of the start-up, and change nothing: one claim is taken, so later signals only shorten a stop, never raise.
+        nothing: the process leaves by signal, `shutdown()` never runs, and the engine keeps the cards.
+
+        The window is timed by the child, not by luck. `lan_addresses()` is the call that runs between that line and
+        the block, so the child's copy holds there for a moment: the press lands in the window on a loaded machine and
+        on an idle one alike, instead of only where the address lookup happens to be slow. `--host 0.0.0.0` is what
+        makes the server call it at all.
         """
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        p = subprocess.Popen([sys.executable, "-m", "serve.server", "--mock-engine", "--host", "0.0.0.0",
-                              "--port", str(port)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True)
-        try:
-            for line in p.stdout:
-                if "[server] ready" in line:
-                    break
-            p.send_signal(signal.SIGTERM)
-            for _ in range(20):
-                try:
-                    p.send_signal(signal.SIGTERM)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.002)
-            out, _ = p.communicate(timeout=30)
-        finally:
-            p.kill()
+        with tempfile.TemporaryDirectory() as td:
+            # sitecustomize is imported at interpreter start, so it is in place before main() reaches the call
+            with open(os.path.join(td, "sitecustomize.py"), "w", encoding="utf-8") as f:
+                f.write("import time\n"
+                        "import serve.server as _s\n"
+                        "_addresses = _s.lan_addresses\n"
+                        "def _hold_there():\n"
+                        "    time.sleep(0.5)                     # the stop's window, held open on purpose\n"
+                        "    return _addresses()\n"
+                        "_s.lan_addresses = _hold_there\n")
+            env = dict(os.environ, PYTHONPATH=td + os.pathsep + str(ROOT))
+            p = subprocess.Popen([sys.executable, "-m", "serve.server", "--mock-engine", "--host", "0.0.0.0",
+                                  "--port", str(port)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            try:
+                for line in p.stdout:
+                    if "[server] ready" in line:
+                        break
+                p.send_signal(signal.SIGTERM)           # one press: a 0.5 s window cannot be missed
+                out, _ = p.communicate(timeout=30)
+            finally:
+                p.kill()
         self.assertEqual(p.returncode, 0, out[-700:])
         self.assertIn("[server] stopped", out, "the stop was abandoned, so the engine never got its goodbye")
         self.assertNotIn("Traceback", out)
