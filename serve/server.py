@@ -496,14 +496,12 @@ def main() -> int:
     def on_stop(signum, frame):
         """One press begins the stop; every later one only shortens it.
 
-        Only the first may raise: the claim is taken and never released, so a later press sets `forced` and returns
-        without an exception. The first press's `KeyboardInterrupt` lands in whatever frame is running at that
-        microsecond, which is why the handlers go in below - inside the block that catches it. Installed outside
-        that block, a press that arrives while start-up is still printing meets the interpreter's own disposition
-        instead: the process leaves by signal, `shutdown()` is never reached, and the engine keeps the cards.
-        Nothing here sets a disposition to `SIG_IGN` either - asking for that while the same signal is being
-        delivered raises `OSError`, and an exception escaping a handler prints `Exception ignored while calling
-        signal handler` across an otherwise clean stop.
+        Only the first may raise. A `KeyboardInterrupt` from the second lands wherever the stop happens to be
+        at that microsecond, and the block running the stop is not guarded against it: the exception escapes
+        `main()`, `shutdown()` is abandoned half through, and the engine never gets the goodbye that a stop
+        exists to send. Nothing here sets a disposition to `SIG_IGN` either - asking for that while the same
+        signal is being delivered raises `OSError`, and an exception escaping a handler prints
+        `Exception ignored while calling signal handler` across an otherwise clean stop.
         """
         if begin_the_stop(force=True):
             raise KeyboardInterrupt
