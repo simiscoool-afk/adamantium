@@ -13,7 +13,7 @@ import traceback
 import uuid
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from serve.api import responses as responses_api
 from serve.api.responses import error_body as responses_error_body
@@ -77,6 +77,9 @@ GET_ONLY_PREFIXES = ("/fonts/", "/web/")
 GENERATION_PATHS = frozenset({
     "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/tokenize", "/detokenize",
 })
+# The POST control routes that live under /models/: their segment names an action, not a model. Derived from the table
+# above rather than written again, so a control route added there cannot be read as a model id here.
+MODELS_CONTROL = frozenset(p[len("/models/"):] for p in POST_ONLY_PATHS if p.startswith("/models/"))
 TURN_POLL_S = 0.5                           # how soon a request waiting for its turn notices its client left
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
@@ -95,6 +98,25 @@ def request_path(target: str) -> str:
     """The route of a request target: no query, no trailing slash, and a doubled /v1 of the two Anthropic paths undone."""
     path = target.split("?")[0].rstrip("/")
     return V1_V1_ALIASES.get(path, path)
+
+
+def model_id_of(path: str) -> str | None:
+    """The id in `GET /v1/models/<id>` or `GET /models/<id>`, or None when the path is not one of those.
+
+    One segment only, because a model name never contains a slash: `/v1/models/a/model/path` is a wrong URL, and the
+    answer for a wrong URL is the plain missing-path one rather than a claim about a model.
+    """
+    if path.startswith("/v1/models/"):
+        name = unquote(path[len("/v1/models/"):]).strip("/")
+    elif path.startswith("/models/"):
+        name = unquote(path[len("/models/"):]).strip("/")
+        # `/models/load` and `/models/unload` are POST control routes living under this same prefix: their first
+        # segment names an action, not a model, and reading it as one would answer them with a 405.
+        if name in MODELS_CONTROL:
+            return None
+    else:
+        return None
+    return name if name and "/" not in name else None
 
 
 def _size_text(n: int) -> str:
@@ -603,6 +625,9 @@ def make_handler(target: Service | Router):
                     self._json(200, {**router.shown().v1_status(), "models": router.models(), "swap": router.swap_status()})
             elif path in POST_ONLY_PATHS:
                 self._method_refusal(path, "POST")        # a probe of the endpoint, not a missing path
+            elif (wanted := model_id_of(path)) is not None:
+                if self._authorized():
+                    self._one_model(wanted)               # GET /v1/models/{id}: what the SDKs call to resolve a name
             else:
                 self._json(404, {"error": {"message": "not found"}})
 
@@ -618,7 +643,7 @@ def make_handler(target: Service | Router):
             # A read-only route: refused here, before the body is parsed, because past this point every fall-through
             # speaks about completions - a POST to /metrics was answered "model is required". The guards above stay
             # first: a key or a foreign page is the more important answer, and order is unchanged for them.
-            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES):
+            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES) or model_id_of(path) is not None:
                 return self._method_refusal(path, "GET")
             if path in ("/unload", "/load", "/api/monitor/clear", "/api/totals-reset") and not self._control_body():
                 return
@@ -1032,6 +1057,20 @@ def make_handler(target: Service | Router):
                 self._json(404, {"type": "error", "error": {"type": "not_found_error", "message": text}})
             else:
                 self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
+
+        def _one_model(self, name: str) -> None:
+            """`GET /v1/models/{id}`: the row the collection has for this model, or the same 404 a completion gives.
+
+            Resolved through `service_for`, which answers to the listed name and to the model file's own name - the two
+            names a request may put in `model`. Matching only the listed id would let these two routes disagree about
+            what this server serves, which is the thing this route exists to settle. The row comes from `models()` so
+            that a loaded model reads the same through both routes, `failed` status included.
+            """
+            svc = router.service_for(name)
+            if svc is None:
+                return self._unknown_model(request_path(self.path), name)
+            row = next((m for m in router.models() if m.get("id") == svc.model), None)
+            self._json(200, row if row is not None else svc.model_entry())
 
         def _openai(self, req):
             messages, tools, kw = openai_to_messages(req)

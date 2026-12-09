@@ -144,7 +144,8 @@ not.
 | `GET /api-monitor` | the request browser — **only with `--api-monitor`**; the page itself needs no key |
 | `GET /api/monitor` | the last 100 requests per model: prompt, answer, reasoning, tool calls. Needs a key |
 | `POST /api/monitor/clear` | forget the finished ones; the server's own page only |
-| `GET /v1/models` | OpenAI's list shape |
+| `GET /v1/models` | OpenAI's list shape; `/models` answers it too |
+| `GET /v1/models/<id>` | one model: the row the list carries for it, resolved by either name a request may use. Unknown → `404 model_not_found` naming the id; `/models/<id>` answers it too |
 
 The same figures are on the browser page at `/` — [the stats page](running.md#the-stats-page).
 
