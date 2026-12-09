@@ -69,6 +69,14 @@ GET_ONLY_PATHS = frozenset({
 })
 # The console's own files: served by GET under these prefixes, so a POST to one is the same method mistake.
 GET_ONLY_PREFIXES = ("/fonts/", "/web/")
+# The POST routes that generate for one named model, and so are the only ones that consult `model`. A path that is not
+# one of these is not a route, and says so before any field is discussed: falling through instead answers a typo in the
+# URL with "model is required", because the invented empty body trips the model check on the way to the 404 below.
+# Exactly the routes the generation dispatch handles; serve/tests/test_wrong_method.py pins both lists against each
+# other, so adding a route to one and not the other fails a test.
+GENERATION_PATHS = frozenset({
+    "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/tokenize", "/detokenize",
+})
 TURN_POLL_S = 0.5                           # how soon a request waiting for its turn notices its client left
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
@@ -307,6 +315,43 @@ def make_handler(target: Service | Router):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        # RFC 9110 registers methods beyond the four this server implements. http.server dispatches on the method name,
+        # so an undefined do_<METHOD> reaches its fallback: 501 with an HTML page. That answers a client's mistake by
+        # blaming the server, in a body the client's JSON parser cannot read.
+        def do_PUT(self):
+            self._unimplemented_verb()
+
+        def do_DELETE(self):
+            self._unimplemented_verb()
+
+        def do_PATCH(self):
+            self._unimplemented_verb()
+
+        def do_TRACE(self):
+            self._unimplemented_verb()
+
+        def do_CONNECT(self):
+            self._unimplemented_verb()
+
+        def _unimplemented_verb(self) -> None:
+            """The registered methods this server does not implement, answered the way its API answers anything else.
+
+            The path decides the reply, not the verb: a route says which method it takes (405, with `Allow`), and an
+            address that is not a route stays a 404 instead of claiming to be one. A method outside the registry keeps
+            http.server's 501, which is true - no path here implements it.
+
+            The key is asked for first, as `do_POST` asks for it: a request this server will not serve at all should
+            not start by learning which routes exist.
+            """
+            if not self._authorized():
+                return
+            path = request_path(self.path)
+            if path in POST_ONLY_PATHS:
+                return self._method_refusal(path, "POST", sent=self.command)
+            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES):
+                return self._method_refusal(path, "GET", sent=self.command)
+            self._json(404, {"error": {"message": "not found"}})
+
         def _stream_error(self, obj) -> None:
             """An error after the stream's headers went out (a request that waited for a swap), in the API's own form."""
             path = request_path(self.path)
@@ -369,7 +414,7 @@ def make_handler(target: Service | Router):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _method_refusal(self, path, wanted: str) -> None:
+        def _method_refusal(self, path, wanted: str, sent: str | None = None) -> None:
             """405 for a route that exists and does not take this verb.
 
             `Allow` is the point of the answer rather than decoration for it: the server answers OPTIONS for every path
@@ -377,13 +422,17 @@ def make_handler(target: Service | Router):
             message repeats the path the client sent and the method that works, because a log line that only says
             "not allowed" sends the reader to the wrong file.
 
+            `sent` is the method the client actually used. It defaults to the one verb this path does not answer, which
+            is the case do_GET and do_POST each meet; a third verb has to be named itself, or the refusal describes a
+            request nobody sent.
+
             Upstream answers the GET half the same way (`28f09695`, #1220).
             """
             other = "GET" if wanted == "POST" else "POST"
             # request_path strips the trailing slash, so the console page's route is the empty string; a message that
             # began with a space would be no use to whoever reads it in a log.
             shown = path or "/"
-            self._json(405, {"error": {"message": f"{shown} answers a {wanted}, not a {other}"}},
+            self._json(405, {"error": {"message": f"{shown} answers a {wanted}, not a {sent or other}"}},
                        allow=f"{wanted}, OPTIONS")
 
         def _died(self, e) -> str:
@@ -674,7 +723,11 @@ def make_handler(target: Service | Router):
                     self._end_request()
                 return
             try:
-                req = json.loads(self._body() or b"{}")
+                # A body of spaces differs from no body only in how the client sent it: neither can name a model, so
+                # neither should be answered with a complaint about a field or with the parser's own message. The
+                # refusal below is where an empty request is turned into the right sentence.
+                sent = self._body().strip()
+                req = json.loads(sent or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path.startswith("/v1/responses/"):        # nothing is stored
@@ -732,10 +785,19 @@ def make_handler(target: Service | Router):
                     except EngineDied as e:
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                     return
+                # The address is settled before the body is discussed: below this line every path is one of
+                # GENERATION_PATHS, so a refusal from here on is about a model or a field, never about the URL.
+                if path not in GENERATION_PATHS:
+                    self._json(404, {"error": {"message": "not found"}})
+                    return
                 requested = req.get("model")
                 self.svc = router.shown() if requested is None and path in ("/tokenize", "/detokenize") \
                     else router.service_for(requested)
                 if self.svc is None:
+                    if requested is None and not sent:
+                        # Nothing arrived, so nothing named a model: the body is what is missing, and that is a
+                        # different answer from a body that left the field out. Same refusal a body of `null` gets.
+                        raise ValueError("no request body: send a JSON object naming a model")
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
