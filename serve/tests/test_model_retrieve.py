@@ -135,12 +135,52 @@ class ModelRetrieve(Base):
                 self.assertIn("data", body)
                 self.assertIn("models", body, "newer Codex builds decode this key; the list shape must not move")
 
+    def test_the_post_control_routes_under_models_stay_post_routes(self):
+        """`/models/load` and `/models/unload` live under the retrieve prefix; reading their segment as an id 405s them.
+
+        This is the mistake the helper's `MODELS_CONTROL` exclusion exists for, so it is checked from the outside too
+        rather than only in the helper.
+        """
+        for path in ("/models/load", "/models/unload"):
+            with self.subTest(path=path):
+                c = self.conn()
+                try:
+                    c.request("POST", path, body=json.dumps({"model": "B"}).encode(),
+                              headers={"content-type": "application/json"})
+                    r = c.getresponse()
+                    raw = r.read()
+                    self.assertNotEqual(405, r.status, f"{path} was refused as a method mistake: {r.status} {raw[:60]!r}")
+                    self.assertNotIn("Allow", dict(r.headers), f"{path} answered a method refusal: {dict(r.headers)}")
+                finally:
+                    c.close()
+
     def test_the_console_and_health_still_answer(self):
         """The retrieve branch sits in the same chain: these are here to show it did not disturb the neighbours."""
         for path in ("/health", "/props", "/slots", "/metrics"):
             with self.subTest(path=path):
                 status, _, raw = self.get(path)
                 self.assertEqual(200, status, f"{path} -> {status} {raw[:60]!r}")
+
+
+class ModelIdOf(unittest.TestCase):
+    """The path rule on its own, because everything else about the route depends on where it draws the line."""
+
+    def test_a_single_segment_under_either_prefix_is_an_id(self):
+        from serve.handler import model_id_of
+        self.assertEqual("A", model_id_of("/v1/models/A"))
+        self.assertEqual("A", model_id_of("/models/A"))
+        self.assertEqual("gpt-4o", model_id_of("/v1/models/gpt-4o"))
+
+    def test_a_percent_encoded_id_is_decoded(self):
+        from serve.handler import model_id_of
+        self.assertEqual("a b", model_id_of("/v1/models/a%20b"))
+
+    def test_nothing_else_is_an_id(self):
+        from serve.handler import model_id_of
+        for path in ("/v1/models", "/models", "/models/load", "/models/unload", "/v1/models/a/b", "/models/a/b",
+                     "/v1/models/", "/model/A", "/props", "/"):
+            with self.subTest(path=path):
+                self.assertIsNone(model_id_of(path), f"{path} was read as a model retrieve")
 
 
 if __name__ == "__main__":
