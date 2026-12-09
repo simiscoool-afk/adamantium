@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import unittest
 
 from serve.tests.test_router import ROUTES, Base
@@ -203,7 +204,9 @@ class WrongMethod(Base):
     # the honest reply, not the verb: a route says which verb it takes (405 + Allow), and an address that is not a
     # route stays a 404 rather than claiming to be one. A method outside the registry keeps http.server's 501, which
     # is true - no path here implements it.
-    OTHER_METHODS = ("PUT", "DELETE", "PATCH", "TRACE", "CONNECT")
+    # CONNECT is absent: http.client treats it as tunnel establishment and will not carry a check for it, so it
+    # has its own test over a raw socket below.
+    OTHER_METHODS = ("PUT", "DELETE", "PATCH", "TRACE")
     POST_ROUTES = ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/tokenize", "/load")
     GET_ROUTES = ("/health", "/metrics", "/props", "/v1/models")
 
@@ -212,6 +215,47 @@ class WrongMethod(Base):
             for path in self.POST_ROUTES:
                 with self.subTest(verb=verb, path=path):
                     self.assert_method_refusal(verb, path, "POST")
+
+    def raw(self, method, path):
+        """One request line over a socket, and the bytes that came back.
+
+        `http.client` cannot drive a CONNECT check: it treats the method as tunnel establishment, so a real 405 comes
+        back as an empty response - which is what failed on Windows while Linux passed. The server's answer is fine;
+        the client refuses to read it, so the test reads the socket itself.
+        """
+        with socket.create_connection(("127.0.0.1", self.port), timeout=20) as s:
+            s.sendall(f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                      f"Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+            data = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        head, _, body = data.partition(b"\r\n\r\n")
+        lines = head.split(b"\r\n")
+        status = int(lines[0].split(b" ")[1]) if lines and b" " in lines[0] else 0
+        return status, head.decode(errors="replace"), body
+
+    def assert_raw_refusal(self, verb, path, wanted):
+        status, head, body = self.raw(verb, path)
+        self.assertEqual(405, status, f"{verb} {path} -> {status} {body[:60]!r}")
+        self.assertIn(f"Allow: {wanted}, OPTIONS", head.replace("\r\n", "\n"),
+                      f"{verb} {path} refused the method without saying what to use: {head!r}")
+        self.assertIn("application/json", head, f"{verb} {path} did not answer JSON")
+        self.assertIn(wanted, json.loads(body.decode())["error"]["message"])
+
+    def test_connect_is_refused_as_a_method_a_proxy_only_route_would_take(self):
+        """CONNECT is the one registered method `http.client` will not carry a check for, so it gets its own."""
+        for path in self.POST_ROUTES:
+            with self.subTest(path=path):
+                self.assert_raw_refusal("CONNECT", path, "POST")
+        for path in self.GET_ROUTES:
+            with self.subTest(path=path):
+                self.assert_raw_refusal("CONNECT", path, "GET")
+        status, head, body = self.raw("CONNECT", "/no/such/path")
+        self.assertEqual(404, status, f"CONNECT on a non-route -> {status} {body[:60]!r}")
+        self.assertNotIn("Allow:", head, "a path that is not a route has no method to offer")
 
     def test_a_read_only_route_says_get(self):
         for verb in self.OTHER_METHODS:
