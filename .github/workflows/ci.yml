@@ -62,7 +62,7 @@ jobs:
       - name: Web log stream (node)
         run: node serve/tests/test_web_logs.cjs
       - name: Tool tests
-        run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_serve_launcher.py tools/test_tokenizer.py -q
+        run: python -m pytest tools/test_bench_flags.py tools/test_bench_fixtures.py tools/test_check_docs.py tools/test_ci_tool_tests.py tools/test_serve_launcher.py tools/test_tokenizer.py -q
       - name: Converter tests
         run: python -m unittest discover -s tools/convert -p "test_*.py"
       - name: Migration tests
