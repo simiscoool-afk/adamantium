@@ -27,7 +27,7 @@ from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_l
 from serve.api.logs import stream_logs
 from serve.config import checked_sampling
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
-from serve.api.openai import checked_n, openai_chunks, openai_collect
+from serve.api.openai import checked_n, checked_stream_options, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
 from serve import monitor
 from serve.monitor import clear as clear_monitor, gather
@@ -1089,6 +1089,9 @@ def make_handler(target: Service | Router):
             self.svc.require_grammar(req.get("response_format"))
             checked_sampling(req)                             # a sampling value out of range is a 400 likewise
             checked_n(req)                                    # and an n other than 1: the engine makes one sequence
+            # where a stream's token counts ride; a malformed value is refused here, before the turn is taken, rather
+            # than ignored - a client that asked for a usage chunk and got none has no way to find out why
+            include_usage = checked_stream_options(req)
             self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
             req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
             self._take_turn(bool(req.get("stream")))
@@ -1105,7 +1108,7 @@ def make_handler(target: Service | Router):
             cancel = self._client_cancel()
             chunks = primed(self.svc.monitor.capture(
                 openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                              session=self._session_id(req), live=self.live), "openai"), ids)
+                              session=self._session_id(req), live=self.live, include_usage=include_usage), "openai"), ids)
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))
             self._sse()
