@@ -9,8 +9,9 @@ One or two sentences about behaviour, not about which files were touched.
 - [ ] `node serve/tests/test_web_logs.cjs`, if the console page changed - pytest never collects a `.cjs` file
 - [ ] The repo gates: `python3 tools/check_docs.py`, `python3 tools/check_model_layering.py`,
       `bash tools/check_platform_boundary.sh`, `bash tools/check_stderr_logging.sh`
-- [ ] A new `tools/test_*.py` was added to the `Tool tests` step in `.github/workflows/ci.yml`.
-      That step names files, so a test file nobody listed is written, passes at home, and never runs again.
+- [ ] A new `tools/test_*.py` was added to the `Tool tests` step in `.github/workflows/ci.yml`. That step names
+      files, so an unlisted one is written, passes at home, and never runs again — `tools/test_ci_tool_tests.py`
+      now fails the build if it happens, and also if the step names a file that is gone.
 - [ ] `gpu`-labelled tests, if the change can touch the engine - with which card, and its power limit
 - [ ] `docs/precision/` updated in this change if numerics can move: weight formats, accumulation,
       KV or state formats, reduction order, the decode or MTP paths
