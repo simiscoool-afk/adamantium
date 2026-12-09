@@ -119,6 +119,16 @@ def model_id_of(path: str) -> str | None:
     return name if name and "/" not in name else None
 
 
+def read_only_route(path: str) -> bool:
+    """A path this server answers with GET and nothing else.
+
+    Three shapes make one: a listed route, a file under the console's own prefixes, and one model's id. Every entry
+    point that refuses a method asks this instead of restating the list, so `POST`, `PUT` and `DELETE` on the same
+    address cannot drift into giving three different answers about whether it is a route.
+    """
+    return path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES) or model_id_of(path) is not None
+
+
 def _size_text(n: int) -> str:
     return f"{n >> 20} MiB" if n >= 1 << 20 else f"{n >> 10} KiB"
 
@@ -370,7 +380,7 @@ def make_handler(target: Service | Router):
             path = request_path(self.path)
             if path in POST_ONLY_PATHS:
                 return self._method_refusal(path, "POST", sent=self.command)
-            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES):
+            if read_only_route(path):
                 return self._method_refusal(path, "GET", sent=self.command)
             self._json(404, {"error": {"message": "not found"}})
 
@@ -643,7 +653,7 @@ def make_handler(target: Service | Router):
             # A read-only route: refused here, before the body is parsed, because past this point every fall-through
             # speaks about completions - a POST to /metrics was answered "model is required". The guards above stay
             # first: a key or a foreign page is the more important answer, and order is unchanged for them.
-            if path in GET_ONLY_PATHS or path.startswith(GET_ONLY_PREFIXES) or model_id_of(path) is not None:
+            if read_only_route(path):
                 return self._method_refusal(path, "GET")
             if path in ("/unload", "/load", "/api/monitor/clear", "/api/totals-reset") and not self._control_body():
                 return
