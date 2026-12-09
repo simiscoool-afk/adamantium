@@ -14,7 +14,7 @@ body:
       description: >-
         The release tag, or the commit `git rev-parse --short HEAD` prints if you built the tree. The current
         tree is ahead of the newest release archive, so this says which code you ran.
-      placeholder: v1.0.0-beta, or 9f5aa053
+      placeholder: v1.0.0-beta.2, or a commit like 9f5aa053
     validations:
       required: true
   - type: dropdown
