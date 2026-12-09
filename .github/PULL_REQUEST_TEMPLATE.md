@@ -3,6 +3,12 @@
 **What changes, for someone reading the changelog**
 One or two sentences about behaviour, not about which files were touched.
 
+**Issue this fixes**
+`Fixes #NN`, one per line, for every issue this change closes: GitHub closes them when it lands and the issue keeps a
+link back to the code that answered it. Where a PR changes an issue's status without finishing it, name the issue and
+say what is left. An issue nothing points at stays open after its fix ships, and the next reader has no way to find
+the change that resolved it.
+
 **What was measured, and where**
 - [ ] `ctest --test-dir build -L cpu -LE avx512` (what CI's step selects, on Linux and Windows)
 - [ ] `python -m pytest serve/tests -q -n auto` (CI's line; `-n 4` locally is the same tests)
