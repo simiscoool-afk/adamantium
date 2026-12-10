@@ -266,10 +266,12 @@ reads, and it came back opt-in.
 ## Stopping the server
 
 A stop that lands while replies are running lets them finish, up to 30 s, and refuses new work the moment it
-begins. A second `SIGTERM` or Ctrl+C ends that wait at once; neither one cancels the stop, which always closes the
-engine and prints its goodbye. A client therefore sees one of two things: its own reply, or a 503 for a request
-that had not started yet. Something that polls for the process to exit after signalling it should expect up to that
-window — the conversation it holds is written to disk inside it.
+begins. The refusal covers engines too: a load whose start had not reached ready by that moment is not tried again, so
+it ends with the stop rather than starting a process nothing is left to close. A second `SIGTERM` or Ctrl+C ends that
+wait at once; neither one cancels the stop, which always closes the engine and prints its goodbye. A client therefore
+sees one of two things: its own reply, or a 503 for a request that had not started yet. Something that polls for the
+process to exit after signalling it should expect up to that window — the conversation it holds is written to disk
+inside it.
 
 A weights load that is in progress is not waited out: its engine is closed with the rest, and the thread running it
 gets 10 s to notice and say its piece — a second Ctrl+C ends that wait too. That keeps the stop's own line the last thing the server prints; a load the

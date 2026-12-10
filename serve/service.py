@@ -241,12 +241,17 @@ class Service:
         except Exception:
             return None
 
+    def no_new_engine(self) -> None:
+        """Nothing may start an engine for this server again: a load sitting between its retry tries sleeps
+        RESTART_RETRY_S and would spawn after the closers have run. The engine's own flag only - `stop` additionally
+        sets the service's event, which ends the replies in flight, and a stop that has only begun its drain must
+        not do that."""
+        self.engine.stopping = True
+
     def stop(self):
         """Shutdown has begun: a request still in flight no longer restarts the engine."""
         self.stopping.set()
-        self.engine.stopping = True               # ... and neither does a load sitting between its retry tries: with
-                                                  # RESTART_RETRY_S (15 s) longer than the stop's own wait (10 s), that
-                                                  # spawn would land after the server has already exited
+        self.no_new_engine()
 
     def load_progress(self) -> dict | None:
         """The running load: {"kind": "weights" | "wake", and for weights "percent", "gib"} from the engine's log, else None."""
