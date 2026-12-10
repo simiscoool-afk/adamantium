@@ -1,5 +1,6 @@
 """The streaming detokenizer matches a whole re-decode (needs a pack's tokenizer; skipped without one)."""
 import random
+import statistics
 import sys
 import time
 import unittest
@@ -69,23 +70,50 @@ class Detok(unittest.TestCase):
                    or len(self.tok.token_bytes(t)) < 3]
             self.same_stream(ids)
 
+    # CPU time, not wall time. What is being asserted is a fixed amount of WORK per token; wall time also charges
+    # the process for waiting for a core, and that dwarfs the work. Measured 14 times over the same 100 pushes with
+    # 32 spinners on 8 cpus: wall clock 0.04 ms median but 22.6 ms worst (ratio 650x, the assertion below failed
+    # 1 of 14); this thread's cpu time 0.04 ms median, 0.10 ms worst (ratio 2.8x, 0 of 14). The detokenizer did the
+    # same work both times - only the clock changed.
+    # `thread_time` is 3.11+ and the repository supports 3.10, so the fallback is process cpu: equally immune to
+    # preemption, but it also counts other threads (0.07 ms worst, ratio 2.1x) - hence medians over several windows.
+    CLOCK = getattr(time, "thread_time", time.process_time)
+    WINDOW = 100                                  # pushes per timed window
+    WINDOWS = 5                                   # a lone outlier must not decide the test
+
+    def _cost_windows(self, d, ids, start, windows):
+        """The median CPU time of `windows` consecutive windows of WINDOW pushes, advancing `d` as it goes."""
+        spans = []
+        for w in range(windows):
+            chunk = ids[start + w * self.WINDOW: start + (w + 1) * self.WINDOW]
+            t0 = self.CLOCK()
+            for t in chunk:
+                d.push(t)
+            spans.append(self.CLOCK() - t0)
+        return statistics.median(spans)
+
     def test_constant_cost(self):
+        """The detokenizer's work per token does not grow with the buffer - measured in CPU time.
+
+        It decodes through an incremental UTF-8 decoder (`Detokenizer.inc`), so a push does not look back at the
+        tokens already streamed. The old algorithm (kept in this file as `OldDetokenizer`) re-decoded every id on
+        every push, and cost per token grew with the stream; that growth is what this test must be able to see.
+        """
         ids = self.tok.encode("The quick brown fox jumps over the lazy dog. " * 2000)[:16384]
         d = Detokenizer(self.tok)
         for t in ids[:1024]:
             d.push(t)
-        t0 = time.perf_counter()
-        for t in ids[1024:1124]:
+        early = self._cost_windows(d, ids, 1024, self.WINDOWS)
+        for t in ids[1524:15500]:
             d.push(t)
-        early = time.perf_counter() - t0
-        for t in ids[1124:16000]:
-            d.push(t)
-        t0 = time.perf_counter()
-        for t in ids[16000:16100]:
-            d.push(t)
-        late = time.perf_counter() - t0
-        self.assertLess(late / 100, 0.0002, "a token after 16K tokens costs more than 0.2 ms")
-        self.assertLess(late, early * 5 + 0.002)
+        late = self._cost_windows(d, ids, 15500, self.WINDOWS)
+
+        per_token = late / self.WINDOW
+        self.assertLess(per_token, 0.0002, f"a token after 16K tokens costs more than 0.2 ms ({per_token * 1e6:.1f} us "
+                                           f"of cpu time each)")
+        self.assertLess(late, early * 5 + 0.0005,
+                        f"100 tokens cost {late * 1e6:.0f} us of cpu time at 16K against {early * 1e6:.0f} us at 1K: "
+                        "the detokenizer is reading its own history again")
 
 
 # ------------------------------------------------------------------ the heap BPE for long words
