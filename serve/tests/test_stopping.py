@@ -119,6 +119,8 @@ class Stopping(unittest.TestCase):
             finally:
                 p.kill()
         self.assertEqual(p.returncode, 0, out[-700:])
+        self.assertIn("[server] stopping", out,
+                      "the press never reached the block that runs the stop, so nothing began to close")
         self.assertIn("[server] stopped", out, "the stop was abandoned, so the engine never got its goodbye")
         self.assertNotIn("Traceback", out)
 
@@ -154,10 +156,10 @@ class Stopping(unittest.TestCase):
     def test_a_ctrl_c_during_a_stop_does_not_abandon_it(self):
         """A stop already begun has to finish, whatever arrives while it runs.
 
-        Ctrl+C is not in the signals the first handler ignores, so it reaches the stop as a second
-        `KeyboardInterrupt` - and one raised inside the `except KeyboardInterrupt:` block that runs the stop is
-        not caught there. It escapes `main()`, so `shutdown()` never runs: no goodbye to the engine, which is
-        what the stop exists to send, and the process leaves by the signal (-2) instead of 0.
+        Ctrl+C shares the handler and the claim with a service stop, so a press after the first cannot raise: it
+        sets `forced` and returns. What the burst must not do is abandon the stop - every wait and every closer in
+        it has to run, and the process has to leave 0 with its goodbye printed rather than by a signal. The escape
+        this test used to blame on a second press is a start-up one, and it has its own test below.
         """
         rc, out = self.stop_under_ctrl_c(signal.SIGTERM)
         self.assertEqual(rc, 0, out[-500:])
@@ -168,8 +170,9 @@ class Stopping(unittest.TestCase):
     def test_repeated_ctrl_c_leaves_the_way_the_stop_asked(self):
         """The same, entered by Ctrl+C rather than a service stop.
 
-        The first press has the interpreter's own disposition, so nothing has ignored anything when it raises -
-        the second press therefore lands in a stop with every stop signal still armed.
+        The first press takes the claim in the handler, exactly as a service stop does, so the presses after it
+        shorten the stop rather than raising. Read with the test above, the shape of a stop does not depend on
+        which of the signals asked for it.
         """
         rc, out = self.stop_under_ctrl_c(signal.SIGINT)
         self.assertEqual(rc, 0, out[-500:])
