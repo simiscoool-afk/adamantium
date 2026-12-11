@@ -23,6 +23,7 @@ from unittest import mock
 from serve.engine import process
 from serve.engine.errors import EngineDied, EngineStartError
 from serve.engine.process import ProcessEngine
+from serve.router import Router
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -129,6 +130,59 @@ class CloseDuringAStart(unittest.TestCase):
                               f"the load said {box.get('error')!r}: it should end as a stop, not as a model that "
                               f"failed to load")
         self.assertIn("the server is stopping", str(box.get("error")))
+
+    def test_the_stop_reaches_the_engine_when_it_begins_not_after_its_drain(self):
+        """A load between retry tries has to hear about the stop at its first act, not at its last.
+
+        `Service.stop()` marks the engine, and it is right to; the order shutdown runs is what makes that too
+        late. It is `router.begin_drain()` that says the stop has begun - it fails the queued turns and stops any
+        new swap - and only after `wait_for_drain` has let the running replies finish does the first closer reach
+        `router.stop()`, which is what calls `Service.stop()`. The drain bound and `RESTART_RETRY_S` are what turn
+        that gap into a process: a load whose start died before READY sleeps out its retry wait (longer than the
+        bound the stop gives a load), wakes to nothing having marked it, and spawns an engine into a server that
+        has already printed `stopped`. Nothing is left to close that one.
+
+        So the engines are marked by the same act that tells the queue, while the replies keep their drain:
+        marking the service's own event here would end them mid-sentence instead.
+        """
+        procs = self.dying_engine(gate=True)        # the child waits for this test to say "fail now"
+        engine = ProcessEngine("basalt", [], lazy=True)
+        engine.RESTART_RETRY_S = 5.0                # the class value: same shape, and longer than the load bound
+        box: dict = {}
+        t = threading.Thread(target=lambda: self.load_and_report(engine, box), name="router")
+        t.start()
+        self.addCleanup(self.release, engine, t, self.gate)   # a run that fails here must not leave the retry to spawn
+        self.started(engine)                        # the process exists, so the try is waiting inside __init__
+        router = Router([Service(engine, ByteTokenizer(), None, model_name="a.basalt")])
+        router.begin_drain()                        # the stop's first act, the one that answers queued turns 503
+        first = len(procs)
+        self.assertTrue(engine.stopping,
+                        "the stop had begun - its queue was failed and its swaps refused - but nothing had told "
+                        "the engine, which is the only reason a retried start asks")
+        self.gate.touch()                           # the start fails now, with the stop already begun
+        t.join(2.0)                                 # well before the 5 s retry wait would have ended
+        self.assertFalse(t.is_alive(),
+                         "the load sat out its retry wait through a stop that had already begun: every such stop "
+                         "pays its whole bound for a load that gave up on the first try")
+        self.assertEqual(len(procs), first, f"{len(procs) - first} engine(s) started after the stop began")
+        self.assertIsInstance(box.get("error"), EngineDied,
+                              f"the load said {box.get('error')!r}: it should end as the stop that ended it, not "
+                              f"as a model that failed to load")
+        self.assertIn("the server is stopping", str(box.get("error")))
+
+    @staticmethod
+    def release(engine: ProcessEngine, t: threading.Thread, gate: Path) -> None:
+        """End a thread this test failed on, without letting it spawn.
+
+        The retry loop asks the engine's own flag before every try, and the fake child waits for this gate before it
+        exits - so an assertion that fails mid-test leaves a start that would otherwise wait for a READY that never
+        comes. Mark first, then release the child, then join: that order ends the load as a stop rather than as a
+        retry, which is the same thing the product does and the reason no engine process is left behind.
+        """
+        engine.stopping = True
+        if not gate.exists():
+            gate.touch()
+        t.join(30)
 
     def test_a_stop_that_ends_a_live_engine_under_a_retrying_load_says_it_was_the_stop(self):
         """`setUp`'s hanging fake - it never comes up and never exits by itself - is the shape a real stop produces:

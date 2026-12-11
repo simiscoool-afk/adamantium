@@ -60,7 +60,10 @@ class FakeService:
     """Enough of a Service for the queue: it is named by turns, and stopped once."""
 
     def __init__(self, name):
-        self.name, self.stops = name, 0
+        self.name, self.stops, self.refusals = name, 0, 0
+
+    def no_new_engine(self):
+        self.refusals += 1        # what the drain asks of every service when the stop begins
 
     def stop(self):
         self.stops += 1
@@ -124,6 +127,13 @@ class Drain(unittest.TestCase):
         self.assertEqual(self.svc.stops, 1)
         self.assertTrue(self.router.stopping)
 
+    def test_the_drain_refuses_a_new_engine_before_it_stops_anything(self):
+        """The refusal travels with the first act, not the last: the drain then waits, and a load that hears only at
+        the end of it has all that time to spawn an engine the closers have already passed."""
+        self.router.begin_drain()
+        self.assertEqual(self.svc.refusals, 1, "the drain refuses a new engine where it refuses new work")
+        self.assertEqual(self.svc.stops, 0, "the replies it is waiting for are not stopped by asking this")
+
     def test_the_bound_is_a_constant_an_operator_can_reason_about(self):
         self.assertGreater(server_module.DRAIN_S, 0)
         self.assertLessEqual(server_module.DRAIN_S, 300, "a stop that takes minutes is a hang, not a drain")
@@ -148,7 +158,11 @@ class LoadService:
         self.name = self.model = name
         self.engine = None
         self.loading, self.load_kind, self.stops = False, "", 0
+        self.refusals = 0
         self.entered, self.release = threading.Event(), threading.Event()
+
+    def no_new_engine(self):
+        self.refusals += 1        # recorded: this double has no engine to mark, the ask is what is under test
 
     def load(self):
         self.entered.set()

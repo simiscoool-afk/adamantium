@@ -170,6 +170,11 @@ class Router:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             self.queue.clear()
             self.cv.notify_all()
+        # The same act reaches the engines: `Service.stop()` only comes later, with the first closer, so a start that
+        # dies before READY during the drain would otherwise sleep its retry wait and spawn an engine that nothing
+        # is left to close. Refusing the restart here is what makes "nothing new starts" cover the processes too.
+        for svc in self.services:
+            svc.no_new_engine()
 
     def wait_for_drain(self, seconds: float, abort=None) -> int:
         """Let the replies that are running finish, up to `seconds`. -> how many were still running after.
