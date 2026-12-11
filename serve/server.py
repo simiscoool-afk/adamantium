@@ -496,20 +496,18 @@ def main() -> int:
     def on_stop(signum, frame):
         """One press begins the stop; every later one only shortens it.
 
-        Only the first may raise. A `KeyboardInterrupt` from the second lands wherever the stop happens to be
-        at that microsecond, and the block running the stop is not guarded against it: the exception escapes
-        `main()`, `shutdown()` is abandoned half through, and the engine never gets the goodbye that a stop
-        exists to send. Nothing here sets a disposition to `SIG_IGN` either - asking for that while the same
-        signal is being delivered raises `OSError`, and an exception escaping a handler prints
-        `Exception ignored while calling signal handler` across an otherwise clean stop.
+        Only the first press raises: `begin_the_stop` takes a claim that nothing releases, so a later one sets
+        `forced` and returns without an exception. That one raise lands in whatever frame is running at that
+        microsecond, so it needs a block around it to catch it - which is why the handlers go in below, as the
+        first thing inside the block whose handler runs `shutdown()`. Armed outside that block, a press arriving
+        during start-up meets the interpreter's own disposition instead: the process leaves by signal, no stop is
+        printed, `shutdown()` is never reached, and the engine keeps the cards. Nothing here sets a disposition to
+        `SIG_IGN` either - asking for that while the same signal is being delivered raises `OSError`, and an
+        exception escaping a handler prints `Exception ignored while calling signal handler` across a stop that
+        would otherwise have looked clean.
         """
         if begin_the_stop(force=True):
             raise KeyboardInterrupt
-    for s in STOP_SIGNALS:
-        try:
-            signal.signal(s, on_stop)
-        except (ValueError, OSError, AttributeError):   # not the main thread
-            pass
 
     def shutdown():
         """Everything the wait loop's stop path closes, from whichever point the stop arrived. The replies that are
@@ -557,53 +555,64 @@ def main() -> int:
             except (ValueError, OSError, AttributeError):
                 pass                              # one being delivered right now: it found the claim taken already
 
-    def announcer(s: Service, m):
-        first_load, said_video = [True], [False]
-
-        def announce():
-            """After every weights load: the slot table once, then the weights line (no URL)."""
-            engine = s.engine
-            if first_load[0]:
-                first_load[0] = False
-                if not a.mock_engine:
-                    warn_tight_ram(engine.info.get("arena_mib"))
-                if getattr(engine, "batch", 0):
-                    print(tagged("slots", f"par={engine.batch} ctx/slot={engine.max_context}"
-                                 + (" (slot-full-context)" if m.slot_full_context else "") + ", others queue"), flush=True)
-            print(tagged("weights", f"loaded{f' {s.model}' if multi else ''}, ctx={engine.max_context} "
-                                    f"images={'on' if s.vision else 'off'}"), flush=True)
-            # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
-            video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
-            if video and not said_video[0]:
-                said_video[0] = True
-                state, _, why = video.partition(" ")
-                print(tagged("video", f"{state}, {why}" if s.dialect.video_pad else "off, this model reads no video"),
-                      flush=True)
-        return announce
-
-    for s, m in zip(services, (x[0] for x in settings)):
-        s.start_idle_unload()
-        s.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
-        s.on_loaded = announcer(s, m)
-    router.start_guard()          # parked models hold RAM nobody reserved for them: this is the back stop
-
-    # the one place the addresses and the APIs are printed: the server listens before the model loads
-    print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
-                 + (" api-key=on" if svc.api_key else "")), flush=True)
-    if a.mock_engine:
-        for s in services:
-            s.on_loaded()
-    if a.host not in LOOPBACK_NAMES:
-        # reachable from other devices: print the addresses
-        ips = lan_addresses()
-        for ip in ips:
-            print(tagged("network", f"http://{ip}:{a.port}/v1"), flush=True)
-        if not ips:
-            print(tagged("network", f"port={a.port}"), flush=True)
-        if exposed_without_key(a.host, svc.api_key):
-            print(tagged("warning", "no api key, open to the network (--api-key KEY)"), flush=True)
+    # Everything that can be stopped lives inside the block below. A handler raises in whatever frame is running at
+    # that microsecond, so a press that arrives before this line meets the interpreter's own disposition: the process
+    # leaves by signal, `shutdown()` never runs, and the engine keeps the cards - the thing the handlers going in
+    # early exists to prevent. `shutdown` is defined above for the same reason: this block's handler calls it, so it
+    # has to exist the moment the handlers go in.
     rc = 0
     try:
+        for s in STOP_SIGNALS:
+            try:
+                signal.signal(s, on_stop)
+            except (ValueError, OSError, AttributeError):   # not the main thread
+                pass
+
+        def announcer(s: Service, m):
+            first_load, said_video = [True], [False]
+
+            def announce():
+                """After every weights load: the slot table once, then the weights line (no URL)."""
+                engine = s.engine
+                if first_load[0]:
+                    first_load[0] = False
+                    if not a.mock_engine:
+                        warn_tight_ram(engine.info.get("arena_mib"))
+                    if getattr(engine, "batch", 0):
+                        print(tagged("slots", f"par={engine.batch} ctx/slot={engine.max_context}"
+                                     + (" (slot-full-context)" if m.slot_full_context else "") + ", others queue"), flush=True)
+                print(tagged("weights", f"loaded{f' {s.model}' if multi else ''}, ctx={engine.max_context} "
+                                        f"images={'on' if s.vision else 'off'}"), flush=True)
+                # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
+                video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
+                if video and not said_video[0]:
+                    said_video[0] = True
+                    state, _, why = video.partition(" ")
+                    print(tagged("video", f"{state}, {why}" if s.dialect.video_pad
+                                 else "off, this model reads no video"), flush=True)
+            return announce
+
+        for s, m in zip(services, (x[0] for x in settings)):
+            s.start_idle_unload()
+            s.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
+            s.on_loaded = announcer(s, m)
+        router.start_guard()          # parked models hold RAM nobody reserved for them: this is the back stop
+
+        # the one place the addresses and the APIs are printed: the server listens before the model loads
+        print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
+                     + (" api-key=on" if svc.api_key else "")), flush=True)
+        if a.mock_engine:
+            for s in services:
+                s.on_loaded()
+        if a.host not in LOOPBACK_NAMES:
+            # reachable from other devices: print the addresses
+            ips = lan_addresses()
+            for ip in ips:
+                print(tagged("network", f"http://{ip}:{a.port}/v1"), flush=True)
+            if not ips:
+                print(tagged("network", f"port={a.port}"), flush=True)
+            if exposed_without_key(a.host, svc.api_key):
+                print(tagged("warning", "no api key, open to the network (--api-key KEY)"), flush=True)
         if not a.mock_engine and not a.lazy:
             if multi:
                 router.preload(svc)                     # the first entry; a failed load leaves the others servable
