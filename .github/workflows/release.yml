@@ -61,9 +61,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DBUILD_TESTING=OFF
           -DCMAKE_CUDA_ARCHITECTURES="86;89"
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+          ${{ env.CCACHE_FLAGS }}
 
       - name: Build
         run: cmake --build build -j "$(nproc)"
