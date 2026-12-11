@@ -241,12 +241,59 @@ class Tail(unittest.TestCase):
             b = LogBuffer()
             stop, th = start_tail(b, str(log), poll_s=0.02)
             self.assertEqual(th.name, "log-tail", "a thread that survives an exit should say which one it is")
-            time.sleep(0.1)                       # it takes its starting position on entry; write only after that
+            # no sleep and no ordering bet: the position was taken when the tail was asked for, so a line written
+            # this instant is ahead of the tail however long the thread waits for a CPU that
             with open(log, "a", encoding="utf-8") as f:
                 f.write("basalt: ended cleanly\n")
             self.assertTrue(stop_tail(stop, th, timeout=2.0), "the tailer outlived its stop")
             self.assertIn("basalt: ended cleanly", [x["msg"] for x in b.since(0)[0]],
                           "stopping the tail dropped the engine's last line")
+
+    def test_a_line_written_before_the_tail_ever_ran_is_still_delivered(self):
+        """The starting position belongs to when the tail is ASKED FOR, not to when its thread next gets a CPU.
+
+        Following a file from its end is right - the log page shows what the engine writes from now on, not the last
+        run's - but taking that position inside the thread leaves a hole exactly as wide as the scheduler's delay:
+        every line appended in the meantime sits BEHIND the tail's start and is never read. `stop_tail` then joins a
+        thread that ended cleanly and reports nothing wrong while the engine's last line is simply gone. The test
+        above dodges this with `time.sleep(0.1)`, which is a bet on the scheduler rather than a test of the promise.
+
+        So the interleaving is forced, not raced: the tail thread's first look at this file parks until the test has
+        written the line and asked for the stop. The thread then sees a file that already holds the line it must not
+        miss - which is what an engine that writes its goodbye and is closed at once really looks like.
+        """
+        from unittest import mock
+
+        from serve.util import logbuf
+
+        real = os.path.getsize
+        state = {"target": None}
+        inside, release = threading.Event(), threading.Event()
+
+        def parked_getsize(path, *a, **k):
+            # the tail THREAD's look, whatever code path asks: that is the one the scheduler can delay
+            if state["target"] and str(path) == state["target"] and threading.current_thread().name == "log-tail":
+                inside.set()
+                release.wait(10)
+            return real(path, *a, **k)
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "engine.log"
+            log.write_text("", encoding="utf-8")
+            state["target"] = str(log)
+            b = LogBuffer()
+            with mock.patch.object(logbuf.os.path, "getsize", parked_getsize):
+                stop, th = start_tail(b, state["target"], poll_s=0.02)
+                self.assertTrue(inside.wait(5), "the tailer never reached its first look at the file")
+                with open(log, "a", encoding="utf-8") as f:
+                    f.write("basalt: ended, 2 conversations flushed\n")     # the LAST line it will ever write
+                stop.set()
+                release.set()
+                self.assertTrue(stop_tail(stop, th, timeout=5.0), "the tailer outlived its stop")
+            msgs = [x["msg"] for x in b.since(0)[0]]
+            self.assertIn("basalt: ended, 2 conversations flushed", msgs,
+                          "the line predates the tail's starting position, so it sat behind the tail and was lost "
+                          "while the stop reported no stuck tailer")
 
     def test_stop_tail_reports_a_tailer_that_does_not_end(self):
         """The return value is what keeps the stop honest: it waits briefly and then says so, rather than hanging on a

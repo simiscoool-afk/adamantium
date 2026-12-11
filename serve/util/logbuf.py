@@ -145,18 +145,22 @@ class ColorStream:
 
 
 def tail_file(buffer: LogBuffer, path: str, src: str = "eng", poll_s: float = 0.25,
-              stop: threading.Event | None = None) -> None:
-    """Follow a file from its end, adding complete lines to the buffer; waits for a missing file and rereads a
-    shrunk one from the start.
+              stop: threading.Event | None = None, pos: int | None = None) -> None:
+    """Follow a file from `pos` (its end, when none is given), adding complete lines to the buffer; waits for a
+    missing file and rereads a shrunk one from the start.
 
     `stop`, when given, ends the tail: the event's own wait replaces the sleep, so a stop is noticed at once instead
     of up to `poll_s` later, and the file is drained once more on the way out so a line written just before the stop
-    is logged rather than lost with the thread. With no flag the loop runs until its process ends, which is what the
-    server does today: its two engine-log threads are daemons that nobody owns."""
-    try:
-        pos = os.path.getsize(path)
-    except OSError:
-        pos = 0
+    is logged rather than lost with the thread. With no flag the loop runs until its process ends.
+
+    `pos` is a parameter rather than something read here because of the gap between asking for a tail and this
+    thread first running: whoever asks knows where the file ended at that moment, and anything appended since then
+    has to be ahead of the tail, not behind a position the scheduler got to late."""
+    if pos is None:
+        try:
+            pos = os.path.getsize(path)
+        except OSError:
+            pos = 0
     partial = b""
 
     def drain() -> bool:
@@ -195,10 +199,18 @@ def start_tail(buffer: LogBuffer, path: str, src: str = "eng",
     """Run `tail_file` on a daemon thread the caller can actually end; -> (the stop flag, the thread).
 
     The thread is named: an exit that leaves tailers behind should say `log-tail` in a thread listing rather than
-    `Thread-1`, which is how these two were first noticed on 2026-12-04."""
+    `Thread-1`.
+
+    The starting position is taken here, before the thread exists. Taken inside it, the tail would follow from
+    wherever the file had grown to by the time the scheduler got round, and every line the engine wrote in between -
+    its goodbye among them - would be behind the tail: the stop would report no stuck tailer over an empty buffer."""
+    try:
+        pos = os.path.getsize(path)
+    except OSError:
+        pos = 0
     stop = threading.Event()
-    th = threading.Thread(target=tail_file, args=(buffer, path, src, poll_s), kwargs={"stop": stop},
-                          daemon=True, name="log-tail")
+    th = threading.Thread(target=tail_file, args=(buffer, path, src, poll_s),
+                          kwargs={"stop": stop, "pos": pos}, daemon=True, name="log-tail")
     th.start()
     return stop, th
 
