@@ -98,6 +98,24 @@ event: error
 data: {"type": "error", "error": {…}}                    # /v1/messages, /v1/responses
 ```
 
+## Where a stream's token counts ride
+
+By default `usage` arrives on the chunk that carries `finish_reason`. Ask for OpenAI's shape —
+`"stream_options": {"include_usage": true}` — and the counts move to **one extra final chunk** with `"choices": []`,
+and the finish chunk's `usage` becomes `null`:
+
+```text
+data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": null}
+data: {"choices": [], "usage": {"prompt_tokens": 246, "completion_tokens": 29, "total_tokens": 275, …}}
+data: [DONE]
+```
+
+A stream that does not ask still carries its counts on the finish chunk, where OpenAI sends none at all: the stats page
+and the request monitor read them from there, so removing them for a plain request would cost the server its own
+instrumentation. A `stream_options` that is not an object, or an `include_usage` that is not a boolean, is a `400`
+before the stream opens — a client that asked for a usage chunk and received none has otherwise no way to find out why.
+Other keys inside `stream_options` are ignored.
+
 ## An answer always arrives
 
 A refusal is delivered as that answer, never as a dropped connection. This is not obvious: a 401 that is written
